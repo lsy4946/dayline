@@ -16,6 +16,7 @@ import {
   GripHorizontal,
   GripVertical,
   History,
+  List,
   Lock,
   Maximize2,
   MonitorUp,
@@ -74,7 +75,8 @@ import {
 } from './domain/dailyNotes'
 import { getCalendarDayTone, getKoreanHoliday } from './domain/koreanHolidays'
 import { parseReleaseNotes } from './domain/releaseNotes'
-import { normalizeTaskScheduleType } from './domain/taskSchedule'
+import { normalizeTaskScheduleType, taskOccurrenceRanges } from './domain/taskSchedule'
+import { isRecurringTask, occurrenceStateFromTask, taskForOccurrence, taskOccurrenceDueDate, taskOccurrenceStates, tasksInRange } from './domain/taskOccurrences'
 import {
   advanceTaskState,
   copyTaskToDate,
@@ -606,10 +608,10 @@ function normalizedRange(first: string, second: string) {
     : { startDate: second, endDate: first }
 }
 
-function taskRangeLabel(task: Pick<Task, 'startDate' | 'dueDate'>) {
-  return task.startDate === task.dueDate
-    ? formatCompactDate(task.dueDate)
-    : `${formatCompactDate(task.startDate)} – ${formatCompactDate(task.dueDate)}`
+function taskRangeLabel(task: Pick<Task, 'startDate' | 'dueDate' | 'occurrenceStart'>) {
+  const start = task.occurrenceStart ?? task.startDate
+  const end = taskOccurrenceDueDate(task)
+  return start === end ? formatCompactDate(end) : `${formatCompactDate(start)} – ${formatCompactDate(end)}`
 }
 const DIALOG_FOCUSABLE = [
   'button:not([disabled])',
@@ -928,7 +930,7 @@ function TaskChip({
   tags: TaskTag[]
   segment: CalendarTaskSegment
   onOpen: (task: Task, occurrenceStart?: string, occurrenceEnd?: string) => void
-  onSecondaryAction: (id: string) => void
+  onSecondaryAction: (id: string, occurrenceStart?: string) => void
   onMove: (id: string, direction: ReorderDirection) => void
   onDropTask: (draggedId: string, targetId: string) => void
   onDropTemplate: (templateId: string, clientX: number, clientY: number) => void
@@ -1024,13 +1026,13 @@ function TaskChip({
         onContextMenu={(event) => {
           event.preventDefault()
           event.stopPropagation()
-          onSecondaryAction(task.id)
+          onSecondaryAction(task.id, task.occurrenceStart)
         }}
         onKeyDown={(event) => {
           if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
           event.preventDefault()
           event.stopPropagation()
-          onSecondaryAction(task.id)
+          onSecondaryAction(task.id, task.occurrenceStart)
         }}
       >
         <span className="task-chip-dot">{task.completed && <Check size={9} strokeWidth={3} />}</span>
@@ -1055,12 +1057,13 @@ function TaskRow({
   subTasksExpanded = true,
   onToggleSubTasksVisibility,
   reorderable = false,
+  showDate = false,
 }: {
   task: Task
   tags: TaskTag[]
   onOpen: (task: Task) => void
-  onSecondaryAction: (id: string) => void
-  onSubTaskToggle?: (taskId: string, subTaskId: string) => void
+  onSecondaryAction: (id: string, occurrenceStart?: string) => void
+  onSubTaskToggle?: (taskId: string, subTaskId: string, occurrenceStart?: string) => void
   onMove?: (id: string, direction: ReorderDirection) => void
   onDropTask?: (draggedId: string, targetId: string) => void
   compact?: boolean
@@ -1068,13 +1071,15 @@ function TaskRow({
   subTasksExpanded?: boolean
   onToggleSubTasksVisibility?: () => void
   reorderable?: boolean
+  showDate?: boolean
 }) {
   const tag = tags.find((item) => item.id === task.tagId)
   const hasVisibleSubTasks = showSubTasks && task.subTasks.length > 0
-  const subTaskListId = `task-subtasks-${task.id}`
+  const subTaskListId = `task-subtasks-${task.id}${task.occurrenceStart ? `-${task.occurrenceStart}` : ''}`
   return (
     <article
       data-task-id={task.id}
+      data-occurrence-start={task.occurrenceStart}
       className={`task-row color-${task.color} ${task.completed ? 'is-completed' : ''} ${compact ? 'is-compact' : ''} ${hasVisibleSubTasks && !subTasksExpanded ? 'is-subtasks-collapsed' : ''}`}
       style={taskVisualStyle(task, tags)}
       onDragOver={(event) => {
@@ -1091,7 +1096,7 @@ function TaskRow({
       }}
       onContextMenu={(event) => {
         event.preventDefault()
-        onSecondaryAction(task.id)
+        onSecondaryAction(task.id, task.occurrenceStart)
       }}
     >
       <div className="task-row-head">
@@ -1102,7 +1107,7 @@ function TaskRow({
           onKeyDown={(event) => {
             if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
             event.preventDefault()
-            onSecondaryAction(task.id)
+            onSecondaryAction(task.id, task.occurrenceStart)
           }}
           aria-label={`${task.title}, ${task.completed ? '비활성' : '활성'} 일정. 상세 보기`}
           title={`좌클릭 상세 보기 · 우클릭 ${task.completed ? '최근 삭제로 이동' : '비활성화'}`}
@@ -1114,7 +1119,7 @@ function TaskRow({
             <span className="task-title">{task.title}</span>
             <span className="task-row-labels">
               {tag && <span className="task-tag-label">{tag.name}</span>}
-              {task.startDate !== task.dueDate && <span>{taskRangeLabel(task)}</span>}
+              {(showDate || task.occurrenceStart || task.startDate !== task.dueDate) && <span>{taskRangeLabel(task)}</span>}
               {hasVisibleSubTasks && (
                 <span className="task-subtask-summary">
                   {task.subTasks.filter((subTask) => subTask.completed).length}/{task.subTasks.length} 완료
@@ -1166,17 +1171,17 @@ function TaskRow({
               onContextMenu={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                onSubTaskToggle?.(task.id, subTask.id)
+                onSubTaskToggle?.(task.id, subTask.id, task.occurrenceStart)
               }}
             >
               <button
                 type="button"
                 className="subtask-toggle"
-                onClick={() => onSubTaskToggle?.(task.id, subTask.id)}
+                onClick={() => onSubTaskToggle?.(task.id, subTask.id, task.occurrenceStart)}
                 onKeyDown={(event) => {
                   if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
                   event.preventDefault()
-                  onSubTaskToggle?.(task.id, subTask.id)
+                  onSubTaskToggle?.(task.id, subTask.id, task.occurrenceStart)
                 }}
                 aria-label={`${subTask.title} ${subTask.completed ? '활성화' : '완료'}`}
                 aria-pressed={subTask.completed}
@@ -1190,6 +1195,95 @@ function TaskRow({
         </div>
       )}
     </article>
+  )
+}
+
+function DayTasksDialog({
+  date,
+  open,
+  tasks,
+  tags,
+  onClose,
+  onOpen,
+  onAdd,
+  onSecondaryAction,
+}: {
+  date: string | null
+  open: boolean
+  tasks: Task[]
+  tags: TaskTag[]
+  onClose: () => void
+  onOpen: (task: Task) => void
+  onAdd: (date: string) => void
+  onSecondaryAction: (id: string, occurrenceStart?: string) => void
+}) {
+  const layerRef = useRef<HTMLDivElement | null>(null)
+  const closeRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    if (!open || !date || !layerRef.current) return
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const releaseInert = makeOutsideInert(layerRef.current)
+    closeRef.current?.focus({ preventScroll: true })
+    const frame = window.requestAnimationFrame(() => closeRef.current?.focus({ preventScroll: true }))
+    return () => {
+      window.cancelAnimationFrame(frame)
+      releaseInert()
+      window.setTimeout(() => {
+        // The schedule editor can take over this layer; do not steal its focus.
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+        const fallback = document.querySelector<HTMLElement>(`.calendar-cell[data-date="${date}"] .cell-expand`)
+          ?? document.getElementById('calendar-view-tab')
+        const target = previousFocus?.isConnected && previousFocus !== document.body ? previousFocus : fallback
+        if (target && !target.closest('[inert]')) target.focus({ preventScroll: true })
+      })
+    }
+  }, [date, open])
+
+  if (!open || !date) return null
+
+  return (
+    <div
+      ref={layerRef}
+      className="modal-backdrop day-tasks-backdrop"
+      onClick={(event) => { if (event.target === event.currentTarget) onClose() }}
+    >
+      <section
+        id="day-tasks-dialog"
+        className="day-tasks-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="day-tasks-title"
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+          } else trapDialogFocus(event)
+        }}
+      >
+        <header className="modal-header">
+          <div>
+            <span className="eyebrow">ALL SCHEDULES</span>
+            <h2 id="day-tasks-title">{formatFullDate(date)}</h2>
+            <p className="task-list-description">전체 일정 {tasks.length}개 · 좌클릭으로 수정, 우클릭으로 완료·삭제</p>
+          </div>
+          <button ref={closeRef} type="button" className="icon-button" aria-label="전체 일정 닫기" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </header>
+        <div className="expanded-day-task-list">
+          {tasks.length === 0 ? <EmptyState onAdd={() => onAdd(date)} /> : tasks.map((task) => (
+            <TaskRow key={`${task.id}:${task.occurrenceStart ?? ''}`} task={task} tags={tags} showDate onOpen={onOpen} onSecondaryAction={onSecondaryAction} />
+          ))}
+        </div>
+        <footer className="day-tasks-footer">
+          <button type="button" className="text-button" onClick={() => onAdd(date)}><Plus size={14} /> 이 날짜에 일정 추가</button>
+          <button type="button" className="today-button" onClick={onClose}>닫기</button>
+        </footer>
+      </section>
+    </div>
   )
 }
 
@@ -1464,7 +1558,7 @@ function TaskModal({
     taskId?: string,
     changes?: TaskEditChanges,
   ) => boolean
-  onDelete: (id: string) => boolean
+  onDelete: (id: string, occurrenceStart?: string) => boolean
 }) {
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
@@ -1919,7 +2013,7 @@ function TaskModal({
           {task && (
             <section className="task-state-card" aria-label="일정 상태 관리">
               <div className="task-state-heading">
-                <div><span>일정 상태</span><small>변경 저장을 눌러야 반영돼요.</small></div>
+                <div><span>일정 상태</span><small>{task.occurrenceStart ? `${taskRangeLabel(task)} 회차에만 적용돼요. 다른 달의 일정은 유지됩니다.` : '변경 저장을 눌러야 반영돼요.'}</small></div>
                 <strong className={completed ? 'is-inactive' : 'is-active'}>{completed ? '비활성' : '활성'}</strong>
               </div>
               <div className="task-state-controls" role="group" aria-label="활성 상태 선택">
@@ -2139,7 +2233,7 @@ function TaskModal({
             <div>
               <h3 id="delete-confirm-title">일정을 삭제할까요?</h3>
               <p id="delete-confirm-description">
-                <strong>{task.title}</strong> 일정이 캘린더에서 사라집니다. 최근 삭제에서 30일간 복구할 수 있어요.
+                <strong>{task.title}</strong> {task.occurrenceStart ? `${taskRangeLabel(task)} 회차만 캘린더에서 사라지고 다른 달의 일정은 유지됩니다.` : '일정이 캘린더에서 사라집니다.'} 최근 삭제에서 30일간 복구할 수 있어요.
               </p>
             </div>
             <div className="delete-confirm-actions">
@@ -2155,7 +2249,7 @@ function TaskModal({
                 type="button"
                 className="delete-confirm-button"
                 onClick={() => {
-                  if (onDelete(task.id)) {
+                  if (onDelete(task.id, task.occurrenceStart)) {
                     setConfirmDelete(false)
                     onClose()
                   }
@@ -2180,7 +2274,7 @@ function RecoveryPanel({
   open: boolean
   tasks: Task[]
   onClose: () => void
-  onRestore: (id: string) => void
+  onRestore: (id: string, occurrenceStart?: string) => void
 }) {
   const layerRef = useRef<HTMLDivElement | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
@@ -2260,11 +2354,11 @@ function RecoveryPanel({
             </div>
           ) : (
             tasks.map((task) => (
-              <article key={task.id} className="recovery-item">
+              <article key={`${task.id}:${task.occurrenceStart ?? ''}`} className="recovery-item" data-task-id={task.id} data-occurrence-start={task.occurrenceStart}>
                 <span className={`recovery-color color-${task.color}`} />
                 <div className="recovery-copy">
                   <strong>{task.title}</strong>
-                  <span>원래 일정 · {formatCompactDate(task.dueDate)}{task.dueTime ? ` ${task.dueTime}` : ''}</span>
+                  <span>원래 일정 · {taskRangeLabel(task)}{task.dueTime ? ` ${task.dueTime}` : ''}</span>
                   <span className="recovery-status">
                     {task.completed ? '비활성 상태' : '활성 상태'} · {remainingRetentionDays(task)}일 남음
                   </span>
@@ -2273,7 +2367,7 @@ function RecoveryPanel({
                   type="button"
                   className="restore-button"
                   onClick={() => {
-                    onRestore(task.id)
+                    onRestore(task.id, task.occurrenceStart)
                     window.setTimeout(() => {
                       const nextFocus = panelRef.current?.querySelector<HTMLElement>('.restore-button')
                         ?? panelRef.current?.querySelector<HTMLElement>('header .icon-button')
@@ -3748,10 +3842,10 @@ interface SharedViewProps {
   loading: boolean
   error: string | null
   migrationWarning: LegacyMigrationWarning | null
-  onTaskSecondaryAction: (id: string) => void
-  onTaskDelete: (id: string) => boolean
-  onTaskRestore: (id: string) => void
-  onSubTaskToggle: (taskId: string, subTaskId: string) => void
+  onTaskSecondaryAction: (id: string, occurrenceStart?: string) => void
+  onTaskDelete: (id: string, occurrenceStart?: string) => boolean
+  onTaskRestore: (id: string, occurrenceStart?: string) => void
+  onSubTaskToggle: (taskId: string, subTaskId: string, occurrenceStart?: string) => void
   onDailyNoteCreate: (noteDate: string, content: string) => boolean
   onDailyNoteUpdate: (id: string, content: string) => boolean
   onDailyNoteToggle: (id: string, selectedDate: string) => void
@@ -3835,6 +3929,8 @@ function MainView(props: SharedViewProps) {
   const [selectedRange, setSelectedRange] = useState(() => ({ startDate: today, endDate: today }))
   const [sidebarSplit, setSidebarSplit] = useState(settings.sidebarSplit)
   const [calendarMaxLanes, setCalendarMaxLanes] = useState(3)
+  const [calendarView, setCalendarView] = useState<'calendar' | 'unfinished'>('calendar')
+  const [expandedDate, setExpandedDate] = useState<string | null>(null)
   const [calendarWeekMotion, setCalendarWeekMotion] = useState<{
     direction: -1 | 1
     phase: 'exit' | 'enter'
@@ -3924,6 +4020,7 @@ function MainView(props: SharedViewProps) {
     window.setTimeout(() => document.getElementById(`rail-action-${panel}`)?.focus())
   }, [railPanel])
   const closeRecovery = useCallback(() => setRecoveryOpen(false), [])
+  const closeDayTasks = useCallback(() => setExpandedDate(null), [])
   const closeTemplateModal = useCallback(() => {
     setTemplateModalOpen(false)
     setEditingTemplate(null)
@@ -4007,12 +4104,13 @@ function MainView(props: SharedViewProps) {
   useEffect(() => {
     if (updateState.sessionActive) return
     if (updateState.status !== 'available' && updateState.status !== 'downloaded') return
-    if (modalOpen || templateModalOpen || recoveryOpen || helpOpen) return
+    if (modalOpen || templateModalOpen || recoveryOpen || helpOpen || expandedDate) return
     const version = updateState.availableVersion
     if (!version || promptedUpdateVersionsRef.current.has(version)) return
     promptedUpdateVersionsRef.current.add(version)
     setUpdatePromptOpen(true)
   }, [
+    expandedDate,
     helpOpen,
     modalOpen,
     recoveryOpen,
@@ -4034,6 +4132,7 @@ function MainView(props: SharedViewProps) {
     setEditingTemplate(null)
     setHelpOpen(false)
     setUpdatePromptOpen(false)
+    setExpandedDate(null)
   }, [updateState.sessionActive])
 
   const runUpdateAction = useCallback(async (action: 'check' | 'download' | 'install' | 'cancel') => {
@@ -4061,6 +4160,7 @@ function MainView(props: SharedViewProps) {
     const grid = calendarGridRef.current
     if (!grid) return
     const updateLaneCapacity = () => {
+      if (grid.getClientRects().length === 0) return
       const rowHeight = (grid.getBoundingClientRect().height - 5) / 6
       const capacity = clamp(Math.floor((rowHeight - 30) / 23), 1, 3)
       setCalendarMaxLanes((current) => current === capacity ? current : capacity)
@@ -4078,7 +4178,7 @@ function MainView(props: SharedViewProps) {
       calendarWheelDirectionRef.current = 0
       calendarWheelLastEventAtRef.current = 0
     }
-    if (!grid || !settings.calendarWeekScroll) {
+    if (!grid || !settings.calendarWeekScroll || calendarView !== 'calendar' || expandedDate) {
       resetWheelGesture()
       return
     }
@@ -4130,16 +4230,16 @@ function MainView(props: SharedViewProps) {
       grid.removeEventListener('wheel', handleCalendarWheel)
       resetWheelGesture()
     }
-  }, [animateCalendarViewport, loading, settings.calendarWeekScroll, templateCalendarDragging])
+  }, [animateCalendarViewport, calendarView, expandedDate, loading, settings.calendarWeekScroll, templateCalendarDragging])
 
   useEffect(() => {
-    if (!railPanel || modalOpen || templateModalOpen || updatePromptOpen) return
+    if (!railPanel || modalOpen || templateModalOpen || updatePromptOpen || expandedDate) return
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') closeRailPanel()
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [closeRailPanel, modalOpen, railPanel, templateModalOpen, updatePromptOpen])
+  }, [closeRailPanel, expandedDate, modalOpen, railPanel, templateModalOpen, updatePromptOpen])
 
   useEffect(() => {
     const validIds = new Set(taskTags.map((tag) => tag.id))
@@ -4215,7 +4315,7 @@ function MainView(props: SharedViewProps) {
     [calendarTasks],
   )
   const selectedTasks = useMemo(
-    () => sortTasks(filtered.filter((task) => taskOccursOnDate(task, selectedDate))),
+    () => sortTasks(tasksInRange(filtered, selectedDate)),
     [filtered, selectedDate],
   )
   const {
@@ -4224,14 +4324,36 @@ function MainView(props: SharedViewProps) {
     togglePin: toggleVisibleDailyNotePin,
   } = useVisibleDailyNotes(dailyNotes, selectedDate, onDailyNoteToggle, onDailyNotePinToggle)
   const monthTasks = useMemo(
-    () => filtered.filter((task) => taskOverlapsRange(
-      task,
+    () => tasksInRange(filtered,
       `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}-01`,
       `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}-${String(new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()).padStart(2, '0')}`,
-    )),
+    ),
     [filtered, month],
   )
   const monthCompleted = monthTasks.filter((task) => task.completed).length
+  const unfinishedMonthTasks = useMemo(
+    () => sortTasks(monthTasks.filter((task) => !task.completed))
+      .sort((left, right) => taskOccurrenceDueDate(left).localeCompare(taskOccurrenceDueDate(right))),
+    [monthTasks],
+  )
+  const expandedDayTasks = useMemo(
+    () => expandedDate ? sortTasks(tasksInRange(filtered, expandedDate)) : [],
+    [expandedDate, filtered],
+  )
+
+  const changeCalendarView = (view: 'calendar' | 'unfinished') => {
+    cancelCalendarWeekMotion()
+    setCalendarView(view)
+  }
+
+  const handleViewTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    const next = event.key === 'Home' ? 'calendar' : event.key === 'End' ? 'unfinished'
+      : calendarView === 'calendar' ? 'unfinished' : 'calendar'
+    changeCalendarView(next)
+    document.getElementById(`${next}-view-tab`)?.focus()
+  }
 
   const openCreate = (date?: string) => {
     if (date && !dateRangeContains(selectedRange.startDate, selectedRange.endDate, date)) {
@@ -4244,8 +4366,10 @@ function MainView(props: SharedViewProps) {
 
   const openTask = (
     task: Task,
-    occurrenceStart = task.startDate,
-    occurrenceEnd = task.dueDate,
+    occurrenceStart = task.occurrenceStart ?? task.startDate,
+    occurrenceEnd = task.occurrenceStart
+      ? taskOccurrenceRanges(task, task.occurrenceStart, task.occurrenceStart).find((range) => range.startDate === task.occurrenceStart)?.dueDate ?? task.dueDate
+      : task.dueDate,
   ) => {
     setSelectedDate(occurrenceStart)
     setSelectedRange({ startDate: occurrenceStart, endDate: occurrenceEnd })
@@ -4808,9 +4932,22 @@ function MainView(props: SharedViewProps) {
             </div>
             <div className="calendar-hint">
               <span className="range-selection-summary" data-qa="range-selection-summary"><CalendarRange size={13} /> {selectedRange.startDate === selectedRange.endDate ? formatCompactDate(selectedRange.startDate) : `${formatCompactDate(selectedRange.startDate)}–${formatCompactDate(selectedRange.endDate)}`}</span>
+              <div className="calendar-view-tabs" role="tablist" aria-label="일정 보기 방식" onKeyDown={handleViewTabKey}>
+                <button
+                  type="button" role="tab" id="calendar-view-tab" aria-controls="calendar-view-panel"
+                  aria-selected={calendarView === 'calendar'} tabIndex={calendarView === 'calendar' ? 0 : -1}
+                  onClick={() => changeCalendarView('calendar')}
+                >달력</button>
+                <button
+                  type="button" role="tab" id="unfinished-view-tab" aria-controls="unfinished-view-panel"
+                  aria-selected={calendarView === 'unfinished'} tabIndex={calendarView === 'unfinished' ? 0 : -1}
+                  onClick={() => changeCalendarView('unfinished')}
+                >미완료 <span>{unfinishedMonthTasks.length}</span></button>
+              </div>
             </div>
           </div>
 
+          <div id="calendar-view-panel" className="calendar-view-panel" role="tabpanel" aria-labelledby="calendar-view-tab" hidden={calendarView !== 'calendar'}>
           <div className="weekday-row" aria-hidden="true">
             {WEEKDAYS.map((day, index) => <span key={day} className={index === 0 ? 'is-sunday' : index === 6 ? 'is-saturday' : ''}>{day}</span>)}
           </div>
@@ -4902,24 +5039,35 @@ function MainView(props: SharedViewProps) {
                       <Plus size={13} />
                     </button>
                   </div>
-                  {taskCount.hidden > 0 && (
-                    <span
-                      className="calendar-task-overflow"
+                  {taskCount.total > 0 && (
+                    <button
+                      type="button"
+                      className={`cell-expand${taskCount.hidden > 0 ? ' calendar-task-overflow' : ''}`}
                       data-date={day.key}
                       data-hidden-count={taskCount.hidden}
-                      aria-label={`숨겨진 일정 ${taskCount.hidden}개`}
-                      title={`이 날짜에 일정 ${taskCount.hidden}개가 더 있어요`}
+                      aria-label={`${formatFullDate(day.key)} 전체 일정 ${taskCount.total}개 보기${taskCount.hidden ? `, 숨겨진 일정 ${taskCount.hidden}개` : ''}`}
+                      aria-haspopup="dialog"
+                      aria-expanded={expandedDate === day.key}
+                      aria-controls={expandedDate === day.key ? 'day-tasks-dialog' : undefined}
+                      title={`전체 일정 ${taskCount.total}개 보기`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        cancelCalendarWeekMotion()
+                        setExpandedDate(day.key)
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                     >
-                      +{taskCount.hidden}
-                    </span>
+                      {taskCount.hidden > 0 ? `+${taskCount.hidden}` : <List size={13} aria-hidden="true" />}
+                    </button>
                   )}
                 </div>
               )
             })}
             <div className="calendar-task-layout" data-help-id="calendar-order" data-qa="calendar-task-layout" role="group" aria-label="캘린더 일정 순서">
               {calendarTaskLayout.segments.map((segment) => {
-                const task = calendarTaskById.get(segment.taskId)
-                if (!task) return null
+                const source = calendarTaskById.get(segment.taskId)
+                if (!source) return null
+                const task = taskForOccurrence(source, segment.occurrenceStart)
                 return (
                   <TaskChip
                     key={`${segment.taskId}:${segment.occurrenceStart}:${segment.weekRow}`}
@@ -4938,6 +5086,30 @@ function MainView(props: SharedViewProps) {
                 )
               })}
             </div>
+          </div>
+          </div>
+          <div id="unfinished-view-panel" className="unfinished-view-panel" role="tabpanel" aria-labelledby="unfinished-view-tab" hidden={calendarView !== 'unfinished'}>
+            {calendarView === 'unfinished' && <>
+            <header className="unfinished-heading">
+              <div>
+                <span className="eyebrow">UNFINISHED</span>
+                <h2>{formatMonthTitle(month)} 미완료 일정 <span>{unfinishedMonthTasks.length}</span></h2>
+                <p className="task-list-description">이 달과 기간이 겹치는 일정 · 마감일순 · 우클릭으로 완료</p>
+              </div>
+              {(normalizedSearch || selectedTagIds.size > 0) && <span className="task-list-filter-note">검색·태그 필터 적용 중</span>}
+            </header>
+            <div className="unfinished-task-list" aria-label={`${formatMonthTitle(month)} 미완료 일정 목록`}>
+              {unfinishedMonthTasks.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-orbit"><Check size={22} /></div>
+                  <strong>미완료 일정이 없어요</strong>
+                  <span>{normalizedSearch || selectedTagIds.size > 0 ? '현재 검색·태그 조건에 맞는 미완료 일정이 없어요.' : '다른 달도 확인하거나 새 일정을 추가해 보세요.'}</span>
+                </div>
+              ) : unfinishedMonthTasks.map((task) => (
+                <TaskRow key={`${task.id}:${task.occurrenceStart ?? ''}`} task={task} tags={taskTags} showDate onOpen={openTask} onSecondaryAction={onTaskSecondaryAction} />
+              ))}
+            </div>
+            </>}
           </div>
         </section>
       </main>
@@ -5009,7 +5181,7 @@ function MainView(props: SharedViewProps) {
               ) : (
                 selectedTasks.map((task) => (
                   <TaskRow
-                    key={task.id}
+                    key={`${task.id}:${task.occurrenceStart ?? ''}`}
                     task={task}
                     tags={taskTags}
                     onOpen={openTask}
@@ -5029,6 +5201,21 @@ function MainView(props: SharedViewProps) {
         </div>
       </aside>
 
+      <DayTasksDialog
+        date={expandedDate}
+        open={expandedDate !== null && !modalOpen}
+        tasks={expandedDayTasks}
+        tags={taskTags}
+        onClose={closeDayTasks}
+        onOpen={openTask}
+        onAdd={(date) => {
+          setSelectedDate(date)
+          setSelectedRange({ startDate: date, endDate: date })
+          setEditingTask(null)
+          setModalOpen(true)
+        }}
+        onSecondaryAction={onTaskSecondaryAction}
+      />
       <TaskModal
         open={modalOpen}
         initialStartDate={selectedRange.startDate}
@@ -5044,13 +5231,16 @@ function MainView(props: SharedViewProps) {
             ? onUpdate(id, changes ?? { draft: {} })
             : onCreate(draft)
           if (!saved) return false
-          setSelectedDate(draft.startDate)
-          setSelectedRange({ startDate: draft.startDate, endDate: draft.dueDate })
-          const nextMonth = startOfMonth(fromDateKey(draft.startDate))
-          setMonth(nextMonth)
-          const nextStart = calendarDays(nextMonth)[0].key
-          calendarViewStartRef.current = nextStart
-          setCalendarViewStart(nextStart)
+          const savedStart = editingTask?.occurrenceStart ?? draft.startDate
+          setSelectedDate(savedStart)
+          setSelectedRange({ startDate: savedStart, endDate: editingTask?.occurrenceStart ? selectedRange.endDate : draft.dueDate })
+          if (calendarView === 'calendar' && !expandedDate) {
+            const nextMonth = startOfMonth(fromDateKey(savedStart))
+            setMonth(nextMonth)
+            const nextStart = calendarDays(nextMonth)[0].key
+            calendarViewStartRef.current = nextStart
+            setCalendarViewStart(nextStart)
+          }
           setModalOpen(false)
           setEditingTask(null)
           return true
@@ -5115,7 +5305,7 @@ function WidgetView(props: SharedViewProps) {
   const [helpOpen, setHelpOpen] = useState(false)
   const active = useMemo(() => visibleTasks(tasks), [tasks])
   const selectedTasks = useMemo(
-    () => sortTasks(active.filter((task) => taskOccursOnDate(task, selectedDate))),
+    () => sortTasks(tasksInRange(active, selectedDate)),
     [active, selectedDate],
   )
   const {
@@ -5231,7 +5421,7 @@ function WidgetView(props: SharedViewProps) {
               >
                 <span>{day.weekday}</span>
                 <strong>{day.day}</strong>
-                <i>{active.some((task) => taskOccursOnDate(task, day.key) && !task.completed) ? '•' : ''}</i>
+                <i>{tasksInRange(active, day.key).some((task) => !task.completed) ? '•' : ''}</i>
               </button>
             )
           })}
@@ -5274,7 +5464,7 @@ function WidgetView(props: SharedViewProps) {
               ) : (
                 selectedTasks.map((task) => (
                   <TaskRow
-                    key={task.id}
+                    key={`${task.id}:${task.occurrenceStart ?? ''}`}
                     task={task}
                     tags={taskTags}
                     compact
@@ -5334,7 +5524,7 @@ function WidgetView(props: SharedViewProps) {
             ? onUpdate(id, changes ?? { draft: {} })
             : onCreate(draft)
           if (!saved) return false
-          setSelectedDate(draft.startDate)
+          setSelectedDate(editingTask?.occurrenceStart ?? draft.startDate)
           setModalOpen(false)
           setEditingTask(null)
           return true
@@ -5364,42 +5554,44 @@ export default function App({ mode }: { mode: AppMode }) {
     setToast({ id: toastId.current, message, actionLabel, onAction })
   }, [])
 
-  const handleSecondaryAction = useCallback((id: string) => {
-    const task = storeRef.current.tasks.find((item) => item.id === id && !item.deletedAt)
-    if (!task) return
+  const handleSecondaryAction = useCallback((id: string, occurrenceStart?: string) => {
+    const source = storeRef.current.tasks.find((item) => item.id === id && !item.deletedAt)
+    if (!source) return
+    const task = occurrenceStart ? taskForOccurrence(source, occurrenceStart) : source
+    const guardKey = `${id}:${occurrenceStart ?? ''}`
     const now = Date.now()
-    if (task.completed && (secondaryActionGuard.current[id] ?? 0) > now) {
+    if (task.completed && (secondaryActionGuard.current[guardKey] ?? 0) > now) {
       showToast('비활성화됐어요. 잠시 후 다시 우클릭하면 최근 삭제로 이동해요.')
       return
     }
 
-    const result = advanceTaskState(storeRef.current.tasks, id, new Date(now))
+    const result = advanceTaskState(storeRef.current.tasks, id, new Date(now), occurrenceStart)
     if (!commit((current) => ({ ...current, tasks: result.tasks }))) return
     if (result.action === 'deactivated') {
-      secondaryActionGuard.current[id] = now + 700
+      secondaryActionGuard.current[guardKey] = now + 700
       showToast('일정을 비활성화했어요. 다시 우클릭하면 최근 삭제로 이동해요.', '활성화', () => {
-        delete secondaryActionGuard.current[id]
-        commit((current) => ({ ...current, tasks: setTaskCompleted(current.tasks, id, false) }))
+        delete secondaryActionGuard.current[guardKey]
+        commit((current) => ({ ...current, tasks: setTaskCompleted(current.tasks, id, false, new Date(), occurrenceStart) }))
       })
     } else if (result.action === 'deleted') {
-      delete secondaryActionGuard.current[id]
+      delete secondaryActionGuard.current[guardKey]
       showToast('일정을 최근 삭제로 옮겼어요.', '실행 취소', () => {
-        commit((current) => ({ ...current, tasks: restoreTask(current.tasks, id) }))
+        commit((current) => ({ ...current, tasks: restoreTask(current.tasks, id, new Date(), occurrenceStart) }))
       })
     }
   }, [commit, showToast, storeRef])
 
-  const handleDelete = useCallback((id: string) => {
-    delete secondaryActionGuard.current[id]
-    if (!commit((current) => ({ ...current, tasks: softDeleteTask(current.tasks, id) }))) return false
+  const handleDelete = useCallback((id: string, occurrenceStart?: string) => {
+    delete secondaryActionGuard.current[`${id}:${occurrenceStart ?? ''}`]
+    if (!commit((current) => ({ ...current, tasks: softDeleteTask(current.tasks, id, new Date(), occurrenceStart) }))) return false
     showToast('일정을 최근 삭제로 옮겼어요.', '실행 취소', () => {
-      commit((current) => ({ ...current, tasks: restoreTask(current.tasks, id) }))
+      commit((current) => ({ ...current, tasks: restoreTask(current.tasks, id, new Date(), occurrenceStart) }))
     })
     return true
   }, [commit, showToast])
 
-  const handleRestore = useCallback((id: string) => {
-    if (!commit((current) => ({ ...current, tasks: restoreTask(current.tasks, id) }))) return
+  const handleRestore = useCallback((id: string, occurrenceStart?: string) => {
+    if (!commit((current) => ({ ...current, tasks: restoreTask(current.tasks, id, new Date(), occurrenceStart) }))) return
     showToast('원래 날짜와 상태로 복구했어요.')
   }, [commit, showToast])
 
@@ -5424,9 +5616,9 @@ export default function App({ mode }: { mode: AppMode }) {
   const handleUpdate = useCallback((id: string, changes: TaskEditChanges) => {
     const now = new Date()
     const timestamp = now.toISOString()
-    delete secondaryActionGuard.current[id]
+    delete secondaryActionGuard.current[`${id}:${changes.occurrenceStart ?? ''}`]
     const openingLatest = storeRef.current.tasks.find((task) => task.id === id && !task.deletedAt)
-    if (!openingLatest) {
+    if (!openingLatest || (changes.occurrenceStart && taskForOccurrence(openingLatest, changes.occurrenceStart).deletedAt)) {
       showToast('다른 창에서 이미 삭제된 일정이라 변경을 저장하지 못했어요.')
       return false
     }
@@ -5446,16 +5638,51 @@ export default function App({ mode }: { mode: AppMode }) {
         dateConflict = true
         return current
       }
+      if (isRecurringTask(latestTask) && changes.occurrenceStart) {
+        const view = taskForOccurrence(latestTask, changes.occurrenceStart)
+        const draftChanges = applyTaskEditChanges(view, changes)
+        let edited: Task = { ...view, ...draftChanges, updatedAt: timestamp }
+        if (typeof changes.completed === 'boolean' && changes.cascadeSubTasks) {
+          edited = setTaskCompleted([{ ...edited, scheduleType: 'normal' }], id, changes.completed, now)[0]
+        } else if (typeof changes.completed === 'boolean') {
+          edited = { ...edited, completed: changes.completed, completedAt: changes.completed ? timestamp : null }
+        } else if (edited.subTasks.length > 0) {
+          const completed = edited.subTasks.every((child) => child.completed)
+          edited = { ...edited, completed, completedAt: completed ? edited.completedAt ?? timestamp : null }
+        }
+        const originalChildren = new Map(latestTask.subTasks.map((child) => [child.id, child]))
+        const next: Task = {
+          ...latestTask, ...changes.draft, updatedAt: timestamp,
+          subTasks: edited.subTasks.map((child) => ({
+            ...child,
+            completed: originalChildren.get(child.id)?.completed ?? false,
+            completedAt: originalChildren.get(child.id)?.completedAt ?? null,
+          })),
+          occurrenceStates: { ...taskOccurrenceStates(latestTask), [changes.occurrenceStart]: occurrenceStateFromTask(edited) },
+        }
+        if (!isRecurringTask(next)) {
+          next.completed = edited.completed
+          next.completedAt = edited.completedAt
+          next.subTasks = edited.subTasks
+        }
+        return { ...current, tasks: current.tasks.map((task) => task.id === id ? next : task) }
+      }
       const draftChanges = applyTaskEditChanges(latestTask, changes)
       const withDraft = current.tasks.map((task) => task.id === id
         ? { ...task, ...draftChanges, updatedAt: timestamp }
         : task)
+      const updatedTask = withDraft.find((task) => task.id === id)!
+      // Switching a normal task to a recurring rule and completing it in the
+      // same save applies to its first concrete occurrence, not the series.
+      const completionOccurrence = isRecurringTask(updatedTask)
+        ? taskOccurrenceRanges(updatedTask, updatedTask.startDate, addDaysKey(updatedTask.startDate, 366))[0]?.startDate
+        : undefined
       return {
         ...current,
         tasks: typeof changes.completed !== 'boolean'
           ? withDraft
           : changes.cascadeSubTasks
-            ? setTaskCompleted(withDraft, id, changes.completed, now)
+            ? setTaskCompleted(withDraft, id, changes.completed, now, completionOccurrence)
             : withDraft.map((task) => task.id === id
               ? {
                   ...task,
@@ -5474,14 +5701,14 @@ export default function App({ mode }: { mode: AppMode }) {
     return saved
   }, [commit, showToast, storeRef])
 
-  const handleSubTaskToggle = useCallback((taskId: string, subTaskId: string) => {
-    const before = storeRef.current.tasks
-      .find((task) => task.id === taskId)
-      ?.subTasks.find((subTask) => subTask.id === subTaskId)
+  const handleSubTaskToggle = useCallback((taskId: string, subTaskId: string, occurrenceStart?: string) => {
+    const source = storeRef.current.tasks.find((task) => task.id === taskId)
+    const before = source && (occurrenceStart ? taskForOccurrence(source, occurrenceStart) : source)
+      .subTasks.find((subTask) => subTask.id === subTaskId)
     if (!before) return
     if (!commit((current) => ({
       ...current,
-      tasks: toggleSubTask(current.tasks, taskId, subTaskId),
+      tasks: toggleSubTask(current.tasks, taskId, subTaskId, new Date(), occurrenceStart),
     }))) return
     showToast(before.completed ? '세부 할 일을 다시 활성화했어요.' : '세부 할 일을 완료했어요.')
   }, [commit, showToast, storeRef])

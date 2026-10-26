@@ -25,6 +25,7 @@ export interface SubTaskEditChanges {
 }
 
 export interface TaskEditChanges {
+  occurrenceStart?: string
   draft: ScalarTaskDraftChanges
   subTasks?: SubTaskEditChanges
   completed?: boolean
@@ -71,6 +72,7 @@ export function getTaskEditChanges(
     && task.businessDay === true
 
   return {
+    ...(task.occurrenceStart ? { occurrenceStart: task.occurrenceStart } : {}),
     draft: {
       ...(draft.title !== task.title ? { title: draft.title } : {}),
       ...(draft.note !== task.note ? { note: draft.note } : {}),

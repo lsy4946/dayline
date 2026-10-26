@@ -1,10 +1,11 @@
 const fs = require('node:fs')
 const crypto = require('node:crypto')
 const { DatabaseSync } = require('node:sqlite')
+const { normalizeOccurrenceStates, patchOccurrence } = require('./occurrence-state.cjs')
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const RETENTION_MS = 30 * DAY_MS
-const SCHEMA_VERSION = 8
+const SCHEMA_VERSION = 9
 const STORE_VERSION = 1
 const UPDATE_CONSENT_META_KEY = 'pending_update_consent_v1'
 const INSTALLED_RELEASE_HISTORY_META_KEY = 'installed_release_history_v1'
@@ -637,6 +638,7 @@ function sanitizeTask(task, now = new Date(), fallbackPosition = 0) {
     createdAt: normalizeTimestamp(task.createdAt, nowIso),
     updatedAt: normalizeTimestamp(task.updatedAt, nowIso),
     subTasks,
+    ...(task.occurrenceStates ? { occurrenceStates: normalizeOccurrenceStates(task.occurrenceStates) } : {}),
   }
 }
 
@@ -698,6 +700,7 @@ function rowToTask(row, subTasks = []) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     subTasks,
+    ...(row.occurrence_states_json ? { occurrenceStates: normalizeOccurrenceStates(JSON.parse(row.occurrence_states_json)) } : {}),
   }
 }
 
@@ -1261,6 +1264,15 @@ function createSchema(database, appliedAt) {
       database.exec('PRAGMA user_version = 8')
     })
   }
+  if (currentVersion < 9) {
+    inTransaction(database, () => {
+      if (!tableHasColumn(database, 'tasks', 'occurrence_states_json')) {
+        database.exec('ALTER TABLE tasks ADD COLUMN occurrence_states_json TEXT CHECK (occurrence_states_json IS NULL OR json_valid(occurrence_states_json))')
+      }
+      database.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?) ON CONFLICT(version) DO NOTHING').run(appliedAt)
+      database.exec('PRAGMA user_version = 9')
+    })
+  }
 }
 
 function insertSubTask(database, taskId, subTask, position) {
@@ -1294,8 +1306,8 @@ function insertTask(database, profileId, task) {
     INSERT INTO tasks (
       id, profile_id, title, note, start_date, due_date, due_time, color, tag_id, position,
       schedule_type, business_day, completed, completed_at, deleted_at, previous_completed,
-      created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      created_at, updated_at, occurrence_states_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO NOTHING
   `).run(
     task.id,
@@ -1316,6 +1328,7 @@ function insertTask(database, profileId, task) {
     task.previousCompleted == null ? null : task.previousCompleted ? 1 : 0,
     task.createdAt,
     task.updatedAt,
+    task.occurrenceStates ? JSON.stringify(task.occurrenceStates) : null,
   ).changes)
   if (inserted > 0) {
     task.subTasks.forEach((subTask, index) => insertSubTask(database, task.id, subTask, index))
@@ -1943,6 +1956,22 @@ function createDaylineDatabase({ databasePath, legacyJsonPath, now = () => new D
           const task = sanitizeTask(mutation.task, now())
           if (!task || !isRecoverableTask(task, now().getTime())) continue
           if (insertTask(database, profileId, task) > 0) markTask(task.id, null)
+          continue
+        }
+
+        if (mutation.type === 'task-occurrence:patch' && typeof mutation.id === 'string') {
+          const row = selectTask.get(mutation.id, profileId)
+          if (!row || row.deleted_at || row.schedule_type === 'normal' || !isDateKey(mutation.startDate)
+            || mutation.startDate < row.start_date || !mutation.changes || typeof mutation.changes !== 'object') continue
+          const states = normalizeOccurrenceStates(row.occurrence_states_json ? JSON.parse(row.occurrence_states_json) : {})
+          if (mutation.initialize && states[mutation.startDate]) continue
+          const childIds = database.prepare('SELECT id FROM sub_tasks WHERE task_id = ?').all(mutation.id).map((child) => child.id)
+          const timestamp = now().toISOString()
+          const updated = patchOccurrence(states, mutation.startDate, mutation.changes, childIds, timestamp)
+          if (updated === states) continue
+          database.prepare(`UPDATE tasks SET occurrence_states_json = ?, updated_at = ?, row_version = row_version + 1, sync_state = ?
+            WHERE id = ? AND profile_id = ?`).run(JSON.stringify(updated), timestamp, syncState, mutation.id, profileId)
+          markTask(mutation.id, row.server_version)
           continue
         }
 

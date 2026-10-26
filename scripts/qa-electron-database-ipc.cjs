@@ -320,11 +320,13 @@ app.whenReady().then(async () => {
   assert.equal(manyResult.completed, true)
 
   // Deletion wins over an edit from a stale child view and cannot revive the aggregate.
+  // Keep this fixture within the 30-day recovery window on any execution date.
+  const deletedAt = new Date().toISOString()
   await applyIn(mainWindow, [{
     type: 'task:patch',
     id: parentId,
     changes: {
-      deletedAt: '2026-09-09T04:08:00.000Z',
+      deletedAt,
       previousCompleted: false,
       updatedAt: '2026-09-09T04:08:00.000Z',
     },
@@ -340,7 +342,7 @@ app.whenReady().then(async () => {
     },
   }])
   mergedParent = store.tasks.find((task) => task.id === parentId)
-  assert.equal(mergedParent.deletedAt, '2026-09-09T04:08:00.000Z')
+  assert.equal(mergedParent.deletedAt, deletedAt)
   assert.equal(mergedParent.subTasks.find((subTask) => subTask.id === childAId).completed, false)
 
   store = await applyIn(mainWindow, [{
@@ -629,7 +631,7 @@ app.whenReady().then(async () => {
 
   assert.equal(fs.existsSync(path.join(qaDirectory, 'dayline.db')), true)
   const inspected = new DatabaseSync(path.join(qaDirectory, 'dayline.db'), { readOnly: true })
-  assert.equal(inspected.prepare('PRAGMA user_version').get().user_version, 6)
+  assert.equal(inspected.prepare('PRAGMA user_version').get().user_version, 9)
   assert.equal(inspected.prepare('PRAGMA quick_check').get().quick_check, 'ok')
   assert.deepEqual(inspected.prepare('PRAGMA foreign_key_check').all(), [])
   assert.ok(inspected.prepare(`SELECT COUNT(*) AS count FROM sub_tasks`).get().count >= 152)

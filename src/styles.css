@@ -563,6 +563,81 @@ button:disabled {
   gap: 5px;
 }
 
+.calendar-view-tabs {
+  display: flex;
+  flex-shrink: 0;
+  padding: 3px;
+  border-radius: 10px;
+  background: #edf1ed;
+}
+
+.calendar-view-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #738078;
+  font-size: var(--font-11, 11px);
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.calendar-view-tabs button[aria-selected="true"] {
+  background: white;
+  color: var(--green);
+  box-shadow: 0 1px 4px #243c2912;
+}
+
+.calendar-view-tabs button span {
+  min-width: 16px;
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: var(--font-9, 9px);
+}
+
+.calendar-view-panel,
+.unfinished-view-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.calendar-view-panel[hidden],
+.unfinished-view-panel[hidden] { display: none; }
+
+.unfinished-heading { padding: 22px 24px 15px; }
+.unfinished-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 5px 0 0;
+  color: var(--ink);
+  font-size: var(--font-18, 18px);
+}
+.unfinished-heading h2 span { color: var(--green); font-size: var(--font-14, 14px); }
+.task-list-description { margin: 7px 0 0; color: #7f8b83; font-size: var(--font-11, 11px); line-height: 1.6; }
+.task-list-filter-note { display: inline-block; margin-top: 8px; color: var(--green); font-size: var(--font-10, 10px); }
+.unfinished-task-list,
+.expanded-day-task-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  padding: 0 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.unfinished-task-list .task-row,
+.expanded-day-task-list .task-row { flex-shrink: 0; }
+
 .weekday-row {
   display: grid;
   flex: 0 0 33px;
@@ -892,23 +967,30 @@ button:disabled {
   color: color-mix(in srgb, var(--task-color) 45%, #98a19c);
 }
 
-.calendar-task-overflow {
+.cell-expand {
   position: absolute;
   z-index: 5;
-  top: 8px;
+  top: 7px;
   right: 31px;
+  display: grid;
+  place-items: center;
+  height: 22px;
+  min-width: 20px;
   max-width: calc(100% - 62px);
-  padding: 1px 4px;
+  padding: 1px 3px;
   overflow: hidden;
+  border: 1px solid #dbe4dc;
   border-radius: 5px;
   background: rgba(238, 242, 238, 0.9);
-  color: #87918c;
+  color: var(--green);
   font-size: var(--font-8, 8px);
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
+  cursor: pointer;
 }
+.cell-expand:hover { background: #dfece2; border-color: #a6bdac; }
+.cell-expand:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 
 .color-coral { --task-color: #ec6d5c; --task-bg: #fff0ed; --task-soft: #fff6f4; }
 .color-violet { --task-color: #8e73b3; --task-bg: #f2edfa; --task-soft: #f8f5fc; }
@@ -1748,6 +1830,29 @@ button:disabled {
   background: #fbfcfa;
   box-shadow: 0 32px 100px rgba(31, 48, 39, 0.25);
   animation: modal-up 180ms ease both;
+}
+
+.day-tasks-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(570px, calc(100vw - 64px));
+  max-height: min(720px, calc(100vh - 64px));
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 23px;
+  background: #fbfcfa;
+  box-shadow: 0 32px 100px rgba(31, 48, 39, 0.25);
+}
+.day-tasks-dialog .modal-header { flex-shrink: 0; gap: 12px; }
+.day-tasks-dialog .expanded-day-task-list { padding-top: 18px; }
+.day-tasks-footer {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 24px;
+  border-top: 1px solid var(--line);
 }
 
 .modal-header {
@@ -3781,7 +3886,7 @@ input[type="color"]:focus-visible {
   pointer-events: none;
 }
 
-.calendar-cell > *:not(.calendar-task-overflow) { position: relative; z-index: 1; }
+.calendar-cell > *:not(.cell-expand) { position: relative; z-index: 1; }
 .range-selection-summary {
   max-width: 100%;
   min-height: 24px;

@@ -874,13 +874,15 @@ async function installFixedRendererClock(window, fallbackDateKey) {
           : ${JSON.stringify(fallbackDateKey)}
         const [year, month, day] = dateKey.split('-').map(Number)
         const fixedTime = new NativeDate(year, month - 1, day, 12, 0, 0, 0).getTime()
+        const clockStartedAt = NativeDate.now()
+        const qaNow = () => fixedTime + NativeDate.now() - clockStartedAt
         function FixedDate(...args) {
-          if (!new.target) return new NativeDate(fixedTime).toString()
-          return args.length === 0 ? new NativeDate(fixedTime) : new NativeDate(...args)
+          if (!new.target) return new NativeDate(qaNow()).toString()
+          return args.length === 0 ? new NativeDate(qaNow()) : new NativeDate(...args)
         }
         Object.setPrototypeOf(FixedDate, NativeDate)
         FixedDate.prototype = NativeDate.prototype
-        FixedDate.now = NativeDate.now.bind(NativeDate)
+        FixedDate.now = qaNow
         Object.defineProperty(globalThis, 'Date', {
           configurable: true,
           writable: true,
@@ -1072,6 +1074,153 @@ function createQaStore(today) {
   }
 }
 
+async function checkCalendarLists(mainWindow, widgetWindow, today, outputDir) {
+  const original = await runIn(mainWindow, `localStorage.getItem('dayline-browser-store-v1')`)
+  const store = JSON.parse(original)
+  const timestamp = '2026-08-11T02:00:00.000Z'
+  const extra = (id, overrides = {}) => ({
+    ...store.tasks[1], id, title: `펼침 일정 ${id}`, position: store.tasks.length + 1,
+    subTasks: [], createdAt: timestamp, updatedAt: timestamp, ...overrides,
+  })
+  store.tasks.push(
+    ...Array.from({ length: 24 }, (_, index) => extra(`list-${index}`, {
+      position: 10 + index, completed: index === 23, completedAt: index === 23 ? timestamp : null,
+    })),
+    extra('list-prev-span', { startDate: '2026-07-31', dueDate: '2026-08-01' }),
+    extra('list-next-span', { startDate: '2026-08-31', dueDate: '2026-09-01' }),
+    extra('list-prev-only', { startDate: '2026-07-31', dueDate: '2026-07-31' }),
+    extra('list-next-only', { startDate: '2026-09-01', dueDate: '2026-09-01' }),
+    extra('list-deleted', { deletedAt: timestamp }),
+  )
+  const read = (script) => runIn(mainWindow, script)
+  const wait = (script, label) => waitForRenderer(mainWindow, script, label)
+  const click = async (selector) => {
+    await wait(`Boolean(document.querySelector(${JSON.stringify(selector)}))`, selector)
+    await read(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  }
+  const rows = '.unfinished-task-list .task-row'
+  const expand = `.calendar-cell[data-date="${today}"] .cell-expand`
+  const screenshot = async (filename) => {
+    mainWindow.showInactive()
+    mainWindow.webContents.invalidate()
+    await sleep(80)
+    const image = await mainWindow.webContents.capturePage()
+    assert.ok(imageHasVisualDetail(image), filename)
+    fs.writeFileSync(path.join(outputDir, filename), image.toPNG())
+    mainWindow.hide()
+  }
+  await read(`localStorage.setItem('dayline-browser-store-v1', ${JSON.stringify(JSON.stringify(store))})`)
+  await reloadRenderer(mainWindow)
+  await wait(`document.querySelector(${JSON.stringify(expand)})?.dataset.hiddenCount > 0`, 'overflow expand control')
+  const heightBefore = await read(`document.querySelector('.calendar-grid').getBoundingClientRect().height`)
+  await read(`document.querySelector(${JSON.stringify(expand)}).focus()`)
+  await click(expand)
+  await wait(`document.querySelectorAll('#day-tasks-dialog .task-row').length === 27`, 'all 27 date schedules including completed')
+  assert.equal(await read(`document.querySelectorAll('#day-tasks-dialog .is-completed').length`), 1)
+  assert.equal(await read(`document.querySelector('.calendar-grid').getBoundingClientRect().height`), heightBefore)
+  assert.equal(await read(`document.querySelector('.calendar-workspace').inert`), true)
+  assert.equal(await read(`document.activeElement?.getAttribute('aria-label')`), '전체 일정 닫기')
+  await read(`window.__daylineQa.key('#day-tasks-dialog [aria-label="전체 일정 닫기"]', 'Tab', { shiftKey: true })`)
+  assert.equal(await read(`document.activeElement?.className`), 'today-button', 'Dialog must trap backward Tab')
+  await read(`window.__daylineQa.key('#day-tasks-dialog .day-tasks-footer .today-button', 'Tab')`)
+  assert.equal(await read(`document.activeElement?.getAttribute('aria-label')`), '전체 일정 닫기')
+  assert.equal(await read(`(() => { const list = document.querySelector('.expanded-day-task-list'); return list.scrollHeight > list.clientHeight })()`), true)
+  await screenshot('calendar-day-expanded.png')
+
+  await click('#day-tasks-dialog [data-task-id="qa-task-a"] .task-row-main')
+  await wait(`Boolean(document.querySelector('.task-modal .title-input')) && !document.querySelector('#day-tasks-dialog')`, 'editor takes over day popup')
+  await read(`window.__daylineQa.setValue('.task-modal .title-input', '펼침에서 수정한 일정')`)
+  await click('.task-modal button[type="submit"]')
+  await wait(`document.querySelector('#day-tasks-dialog [data-task-id="qa-task-a"]')?.textContent.includes('펼침에서 수정한 일정')`, 'saved editor returns to refreshed popup')
+  await wait(`Boolean(document.activeElement?.closest('#day-tasks-dialog'))`, 'focus returns to day popup')
+  await click('#day-tasks-dialog .day-tasks-footer .text-button')
+  await wait(`document.querySelector('.task-modal')?.dataset.mode === 'create'`, 'add from popup')
+  assert.equal(await read(`document.querySelector('.task-modal [aria-label="시작 날짜"]').value`), today)
+  assert.equal(await read(`document.querySelector('.task-modal [aria-label="마감 날짜"]').value`), today)
+  await click('.task-modal [aria-label="닫기"]')
+  await wait(`Boolean(document.querySelector('#day-tasks-dialog'))`, 'return from cancelled create')
+  await read(`window.__daylineQa.key('#day-tasks-dialog [aria-label="전체 일정 닫기"]', 'Escape')`)
+  await wait(`!document.querySelector('#day-tasks-dialog') && document.activeElement?.matches(${JSON.stringify(expand)})`, 'Escape restores expand focus')
+  await click(expand)
+  await click('.day-tasks-backdrop')
+  await wait(`!document.querySelector('#day-tasks-dialog')`, 'backdrop closes date popup')
+
+  await click('#unfinished-view-tab')
+  await wait(`document.querySelectorAll('${rows}').length === 30`, 'month has 30 unfinished overlapping schedules')
+  assert.equal(await read(`document.querySelector('#calendar-view-panel').hidden`), true)
+  const monthIds = await read(`[...document.querySelectorAll('${rows}')].map(row => row.dataset.taskId)`)
+  for (const id of ['list-prev-span', 'list-next-span', 'qa-span-cross']) assert.ok(monthIds.includes(id), id)
+  for (const id of ['list-prev-only', 'list-next-only', 'list-deleted', 'list-23']) assert.ok(!monthIds.includes(id), id)
+  assert.equal(new Set(monthIds).size, monthIds.length, 'Multi-day schedules must not be duplicated')
+  assert.equal(monthIds[0], 'list-prev-span', 'Month list must be sorted by due date')
+  assert.equal(monthIds.at(-1), 'list-next-span')
+  assert.match(await read(`document.querySelector('${rows}[data-task-id="qa-task-b"] .task-row-labels').textContent`), /8.*11/)
+  await screenshot('calendar-month-unfinished.png')
+  // Saving a cross-month schedule must keep the month the user is reviewing.
+  await click(`${rows}[data-task-id="list-prev-span"] .task-row-main`)
+  await click('.task-modal button[type="submit"]')
+  await wait(`!document.querySelector('.task-modal')`, 'monthly editor closes')
+  assert.equal(await read(`document.querySelector('[aria-label="월 선택"]').value`), '7')
+  await read(`document.querySelector('${rows}[data-task-id="list-0"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
+  await wait(`document.querySelectorAll('${rows}').length === 29 && !document.querySelector('${rows}[data-task-id="list-0"]')`, 'completed task immediately leaves month list')
+  assert.equal(await read(`JSON.parse(localStorage.getItem('dayline-browser-store-v1')).tasks.find(task => task.id === 'list-0').completed`), true)
+
+  await click('[aria-label="다음 달"]')
+  await wait(`document.querySelectorAll('${rows}').length === 2`, 'September includes only its two overlapping tasks')
+  await click('[aria-label="다음 달"]')
+  await wait(`Boolean(document.querySelector('.unfinished-task-list .empty-state'))`, 'empty unfinished month')
+  await click('[aria-label="이전 달"]')
+  await click('[aria-label="이전 달"]')
+  await wait(`document.querySelectorAll('${rows}').length === 29`, 'return to August')
+  await click('[aria-label="검색 열기"]')
+  await read(`window.__daylineQa.setValue('[aria-label="일정 검색"]', 'qa 시간')`)
+  await wait(`document.querySelectorAll('${rows}').length === 1`, 'search filters month list')
+  await read(`window.__daylineQa.setValue('[aria-label="일정 검색"]', '일치하지않는검색')`)
+  await wait(`document.querySelector('.unfinished-task-list .empty-state')?.textContent.includes('검색·태그')`, 'filtered empty state')
+  await click('[aria-label="검색 닫기"]')
+  await read(`window.__daylineQa.setValue('[aria-label="일정 검색"]', '')`)
+  await click('[data-rail-action="filters"]')
+  await click('[data-qa="filter-panel"] [data-tag-id="builtin-sage"]')
+  await wait(`document.querySelectorAll('${rows}').length === 1`, 'tag filter applies to monthly view')
+  await click('[data-qa="filter-panel"] .flyout-clear')
+  await click('[aria-label="태그 필터 닫기"]')
+  await read(`window.__daylineQa.key('#unfinished-view-tab', 'ArrowLeft')`)
+  await wait(`document.querySelector('#calendar-view-tab').getAttribute('aria-selected') === 'true'`, 'keyboard calendar tab')
+  assert.equal(await read(`document.activeElement?.id`), 'calendar-view-tab')
+  await read(`window.__daylineQa.key('#calendar-view-tab', 'End')`)
+  await wait(`document.querySelector('#unfinished-view-tab').getAttribute('aria-selected') === 'true'`, 'keyboard unfinished tab')
+
+  mainWindow.setSize(1050, 680)
+  await click('[data-rail-action="appearance"]')
+  await read(`window.__daylineQa.setValue('[data-qa="font-scale"]', '1.5')`)
+  await wait(`parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--font-20')) === 30`, '150 percent list scale')
+  await click('[aria-label="일반 설정 닫기"]')
+  await screenshot('calendar-month-unfinished-minimum.png')
+  await click('#calendar-view-tab')
+  await wait(`document.querySelector('.calendar-grid').clientHeight > 0`, 'calendar restored after list')
+  const hitTest = await read(`(() => {
+    const button = document.querySelector(${JSON.stringify(expand)})
+    const date = button.closest('.calendar-cell').querySelector('.date-number').getBoundingClientRect()
+    const bounds = button.getBoundingClientRect()
+    const add = button.closest('.calendar-cell').querySelector('.cell-add').getBoundingClientRect()
+    return { clickable: button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)),
+      separated: bounds.left >= date.right && bounds.right <= add.left,
+      pageContained: document.documentElement.scrollWidth <= innerWidth + 1 }
+  })()`)
+  assert.deepEqual(hitTest, { clickable: true, separated: true, pageContained: true })
+  await screenshot('calendar-expand-minimum.png')
+  await click(expand)
+  await wait(`document.querySelectorAll('#day-tasks-dialog .task-row').length === 27`, 'minimum-size full day list')
+  assert.equal(await read(`(() => { const box = document.querySelector('#day-tasks-dialog').getBoundingClientRect(); return box.bottom <= innerHeight && box.top >= 0 })()`), true)
+  await screenshot('calendar-day-expanded-minimum.png')
+
+  await read(`localStorage.setItem('dayline-browser-store-v1', ${JSON.stringify(original)})`)
+  mainWindow.setSize(1480, 920)
+  await Promise.all([reloadRenderer(mainWindow), reloadRenderer(widgetWindow)])
+  await wait(`document.querySelector('[data-qa="schedule-section"] .task-row[data-task-id="qa-task-a"]')?.textContent.includes('QA 상세 일정')`, 'original isolated fixture restored')
+  console.log('Calendar list QA passed: overflow, dialogs, editing, monthly ranges, completion, filters, keyboard, minimum layout')
+}
+
 let qaTimeout
 let qaStage = 'boot'
 
@@ -1150,6 +1299,16 @@ app.whenReady().then(async () => {
   ])
   fs.writeFileSync(path.join(outputDir, 'main-window.png'), mainImage.toPNG())
   fs.writeFileSync(path.join(outputDir, 'widget-window.png'), widgetImage.toPNG())
+
+  qaStage = 'calendar-expanded-and-monthly-lists'
+  await checkCalendarLists(mainWindow, widgetWindow, today, outputDir)
+  if (process.argv.includes('--calendar-lists-only')) {
+    destroyQaWindow(mainWindow)
+    destroyQaWindow(widgetWindow)
+    clearTimeout(qaTimeout)
+    app.quit()
+    return
+  }
 
   qaStage = 'sidebar-structure'
   const sidebarStructure = await runIn(mainWindow, `
@@ -6843,10 +7002,21 @@ app.whenReady().then(async () => {
   destroyQaWindow(widgetWindow)
   clearTimeout(qaTimeout)
   app.quit()
-}).catch((error) => {
+}).catch(async (error) => {
   clearTimeout(qaTimeout)
   console.error(`Capture QA stage: ${qaStage}`)
   console.error(error?.stack || String(error))
+  const main = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().includes('mode=main'))
+  if (main && !main.isDestroyed()) {
+    try {
+      console.error('Failure UI:', await runIn(main, `({
+        dialogs: [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].map(node => ({ className: node.className, text: node.textContent.slice(0, 500), inert: node.inert })),
+        focus: document.activeElement?.outerHTML.slice(0, 300),
+        selectedDate: document.querySelector('.day-panel-header')?.textContent,
+        taskIds: [...document.querySelectorAll('[data-qa="schedule-section"] .task-row')].map(node => node.dataset.taskId)
+      })`))
+    } catch { /* Renderer crashes may prevent diagnostics. */ }
+  }
   for (const window of BrowserWindow.getAllWindows()) destroyQaWindow(window)
   app.exit(1)
 })

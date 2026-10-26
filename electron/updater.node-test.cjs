@@ -154,13 +154,16 @@ test('keeps manual Setup assisted while updater-owned installs are wrapped by th
   assert.match(helperSource, /\/S --updated --force-run/)
 })
 
-test('keeps the public app version stable while identifying the Windows rebuild internally', () => {
+test('keeps the release version consistent and identifies the Windows rebuild internally', () => {
   const projectDir = path.join(__dirname, '..')
   const packageJson = JSON.parse(fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8'))
+  const packageLock = JSON.parse(fs.readFileSync(path.join(projectDir, 'package-lock.json'), 'utf8'))
 
-  assert.equal(packageJson.version, '0.4.0')
-  assert.equal(packageJson.build.buildNumber, '1')
-  assert.equal(`${packageJson.version}.${packageJson.build.buildNumber}`, '0.4.0.1')
+  assert.match(packageJson.version, /^\d+\.\d+\.\d+$/)
+  assert.equal(packageJson.version, packageLock.version)
+  assert.equal(packageJson.version, packageLock.packages[''].version)
+  assert.match(String(packageJson.build.buildNumber), /^\d+$/)
+  assert.match(`${packageJson.version}.${packageJson.build.buildNumber}`, /^\d+\.\d+\.\d+\.\d+$/)
 })
 
 test('unsupported controller never invokes provider operations', async () => {

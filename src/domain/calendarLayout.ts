@@ -2,6 +2,7 @@ import type { Task } from '../types'
 import { addDaysKey, isDateKey } from './date'
 import { sortTasks, taskOccursOnDate, taskOverlapsRange } from './tasks'
 import { taskOccurrenceRanges } from './taskSchedule'
+import { taskForOccurrence } from './taskOccurrences'
 
 export interface CalendarTaskSegment {
   taskId: string
@@ -75,7 +76,7 @@ export function layoutCalendarTaskSegments(
   const gridEnd = addDaysKey(gridStart, dayCount - 1)
   const relevantTasks = sortTasks(tasks.filter((task) => taskOverlapsRange(task, gridStart, gridEnd)))
   const occurrences: CalendarTaskOccurrence[] = relevantTasks.flatMap((task) =>
-    taskOccurrenceRanges(task, gridStart, gridEnd).map((range) => ({
+    taskOccurrenceRanges(task, gridStart, gridEnd).filter((range) => !taskForOccurrence(task, range.startDate).deletedAt).map((range) => ({
       key: `${task.id}:${range.startDate}`,
       task,
       start: range.startDate,

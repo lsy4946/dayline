@@ -15,6 +15,17 @@ export interface SubTask {
   updatedAt: string
 }
 
+export interface TaskOccurrenceState {
+  completed: boolean
+  completedAt: string | null
+  deletedAt: string | null
+  previousCompleted: boolean | null
+  subTasks: Record<string, { completed: boolean; completedAt: string | null }>
+  updatedAt: string
+}
+
+export type TaskOccurrencePatch = Partial<TaskOccurrenceState>
+
 export interface Task {
   id: string
   title: string
@@ -35,6 +46,10 @@ export interface Task {
   createdAt: string
   updatedAt: string
   subTasks: SubTask[]
+  /** Sparse state only for occurrences the user has changed. */
+  occurrenceStates?: Record<string, TaskOccurrenceState>
+  /** View-only identity; never changes the series anchor dates. */
+  occurrenceStart?: string
 }
 
 export interface DailyNote {
@@ -165,6 +180,7 @@ export type TaskTemplatePatch = Partial<Pick<
 
 export type StoreMutation =
   | { type: 'task:create'; task: Task }
+  | { type: 'task-occurrence:patch'; id: string; startDate: string; changes: TaskOccurrencePatch; initialize?: boolean }
   | { type: 'task:patch'; id: string; changes: TaskPatch }
   | { type: 'subtask:create'; taskId: string; subTask: SubTask }
   | { type: 'subtask:patch'; taskId: string; id: string; changes: SubTaskPatch }

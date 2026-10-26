@@ -4,7 +4,7 @@ import {
   inclusiveDateKeys,
   isDateKey,
 } from './date'
-import { taskOccurrenceRanges } from './taskSchedule'
+import { changeTaskOccurrence, isRecurringTask, taskForOccurrence, taskOccurrenceStates, tasksInRange } from './taskOccurrences'
 
 export const RETENTION_DAYS = 30
 export const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000
@@ -27,6 +27,8 @@ export function visibleTasks(tasks: Task[]): Task[] {
 
 export function deletedTasks(tasks: Task[], now = Date.now()): Task[] {
   return tasks
+    .flatMap((task) => task.deletedAt ? [task] : isRecurringTask(task)
+      ? Object.keys(taskOccurrenceStates(task)).map((start) => taskForOccurrence(task, start)) : [task])
     .filter((task) => isRecoverable(task, now))
     .sort((a, b) => (b.deletedAt ?? '').localeCompare(a.deletedAt ?? ''))
 }
@@ -44,11 +46,11 @@ export function sortTasks(tasks: Task[]): Task[] {
 }
 
 export function taskOccursOnDate(task: Task, dateKey: string): boolean {
-  return taskOccurrenceRanges(task, dateKey, dateKey).length > 0
+  return tasksInRange([task], dateKey).length > 0
 }
 
 export function taskOverlapsRange(task: Task, startDate: string, endDate: string): boolean {
-  return taskOccurrenceRanges(task, startDate, endDate).length > 0
+  return tasksInRange([task], startDate, endDate).length > 0
 }
 
 export function moveTaskRange(
@@ -87,6 +89,8 @@ export function copyTaskToDate(
   return {
     ...task,
     id: createId(),
+    occurrenceStates: {},
+    occurrenceStart: undefined,
     startDate: targetStart,
     dueDate: addDaysKey(targetStart, durationDays - 1),
     position,
@@ -131,9 +135,12 @@ export function setTaskCompleted(
   taskId: string,
   completed: boolean,
   now = new Date(),
+  occurrenceStart?: string,
 ): Task[] {
   const target = tasks.find((task) => task.id === taskId && !task.deletedAt)
   if (!target) return tasks
+  if (isRecurringTask(target)) return changeTaskOccurrence(tasks, taskId, occurrenceStart,
+    (view) => setTaskCompleted([view], taskId, completed, now)[0])
   const childrenAlreadyMatch = target.subTasks.every((subTask) => subTask.completed === completed)
   if (target.completed === completed && childrenAlreadyMatch) return tasks
   const timestamp = now.toISOString()
@@ -165,9 +172,12 @@ export function toggleSubTask(
   taskId: string,
   subTaskId: string,
   now = new Date(),
+  occurrenceStart?: string,
 ): Task[] {
   const target = tasks.find((task) => task.id === taskId && !task.deletedAt)
   if (!target || !target.subTasks.some((subTask) => subTask.id === subTaskId)) return tasks
+  if (isRecurringTask(target)) return changeTaskOccurrence(tasks, taskId, occurrenceStart,
+    (view) => toggleSubTask([view], taskId, subTaskId, now)[0])
 
   const timestamp = now.toISOString()
   return tasks.map((task) => {
@@ -194,7 +204,10 @@ export function toggleSubTask(
   })
 }
 
-export function softDeleteTask(tasks: Task[], taskId: string, now = new Date()): Task[] {
+export function softDeleteTask(tasks: Task[], taskId: string, now = new Date(), occurrenceStart?: string): Task[] {
+  const target = tasks.find((task) => task.id === taskId)
+  if (target && isRecurringTask(target)) return changeTaskOccurrence(tasks, taskId, occurrenceStart,
+    (view) => softDeleteTask([view], taskId, now)[0])
   const timestamp = now.toISOString()
   return tasks.map((task) =>
     task.id === taskId && !task.deletedAt
@@ -212,22 +225,27 @@ export function advanceTaskState(
   tasks: Task[],
   taskId: string,
   now = new Date(),
+  occurrenceStart?: string,
 ): { tasks: Task[]; action: TaskAdvanceAction } {
-  const target = tasks.find((task) => task.id === taskId && !task.deletedAt)
-  if (!target) return { tasks, action: 'missing' }
+  const source = tasks.find((task) => task.id === taskId && !task.deletedAt)
+  if (!source || (isRecurringTask(source) && !occurrenceStart)) return { tasks, action: 'missing' }
+  const target = occurrenceStart ? taskForOccurrence(source, occurrenceStart) : source
+  if (target.deletedAt) return { tasks, action: 'missing' }
   if (!target.completed) {
     return {
-      tasks: setTaskCompleted(tasks, taskId, true, now),
+      tasks: setTaskCompleted(tasks, taskId, true, now, occurrenceStart),
       action: 'deactivated',
     }
   }
   return {
-    tasks: softDeleteTask(tasks, taskId, now),
+    tasks: softDeleteTask(tasks, taskId, now, occurrenceStart),
     action: 'deleted',
   }
 }
 
-export function restoreTask(tasks: Task[], taskId: string, now = new Date()): Task[] {
+export function restoreTask(tasks: Task[], taskId: string, now = new Date(), occurrenceStart?: string): Task[] {
+  if (occurrenceStart) return changeTaskOccurrence(tasks, taskId, occurrenceStart,
+    (view) => restoreTask([view], taskId, now)[0])
   const timestamp = now.toISOString()
   return tasks.map((task) =>
     task.id === taskId

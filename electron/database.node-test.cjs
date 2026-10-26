@@ -507,7 +507,7 @@ test('upgrades an existing v1 SQLite database without duplicates or demo data', 
 
   const upgraded = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW) })
   let store = upgraded.readStore()
-  assert.equal(upgraded.readDiagnostics().schemaVersion, 8)
+  assert.equal(upgraded.readDiagnostics().schemaVersion, 9)
   assert.deepEqual(store.tasks.map((task) => task.id), ['v1-task'])
   assert.deepEqual(store.tasks[0].subTasks, [])
   assert.equal(store.tasks[0].startDate, store.tasks[0].dueDate)
@@ -533,7 +533,7 @@ test('upgrades an existing v1 SQLite database without duplicates or demo data', 
   inspected.close()
 })
 
-test('upgrades a v2 database to v8 without demos and assigns deterministic ranges, tags, and positions', (t) => {
+test('upgrades a v2 database to v9 without demos and assigns deterministic ranges, tags, and positions', (t) => {
   const paths = tempPaths(t)
   const sqlite = new DatabaseSync(paths.databasePath)
   sqlite.exec(`
@@ -597,7 +597,7 @@ test('upgrades a v2 database to v8 without demos and assigns deterministic range
 
   const upgraded = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW) })
   const store = upgraded.readStore()
-  assert.equal(upgraded.readDiagnostics().schemaVersion, 8)
+  assert.equal(upgraded.readDiagnostics().schemaVersion, 9)
   assert.deepEqual(store.tasks.map(({ id, position }) => ({ id, position })), [
     { id: 'v2-first', position: 0 },
     { id: 'v2-later', position: 1 },
@@ -670,7 +670,7 @@ test('upgrades a v4 database with safe defaults for week scrolling and pin histo
 
   database = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW) })
   const upgraded = database.readStore()
-  assert.equal(database.readDiagnostics().schemaVersion, 8)
+  assert.equal(database.readDiagnostics().schemaVersion, 9)
   assert.equal(upgraded.settings.calendarWeekScroll, false)
   assert.equal(upgraded.dailyNotes.find((item) => item.id === note.id).pinned, false)
   assert.equal(upgraded.dailyNotes.find((item) => item.id === note.id).pinnedStartDate, null)
@@ -800,6 +800,67 @@ test('persists and patches monthly schedule rules', (t) => {
   }])
   assert.equal(store.tasks[0].scheduleType, 'monthly-weekday')
   assert.equal(store.tasks[0].businessDay, false)
+  database.close()
+})
+
+for (const scheduleType of ['monthly-date', 'monthly-weekday', 'monthly-first', 'monthly-last']) {
+  test(`${scheduleType} persists independent occurrence states and merges concurrent children/dates`, (t) => {
+    const paths = tempPaths(t)
+    const database = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW) })
+    const id = `recurring-${scheduleType}`
+    const first = '2026-09-09'
+    const second = '2026-10-09'
+    database.applyMutations([{ type: 'task:create', task: makeTask({ id, scheduleType,
+      subTasks: [makeSubTask(`${id}-a`), makeSubTask(`${id}-b`)] }) }])
+    const otherWindow = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW) })
+    const patch = (date, changes) => ({ type: 'task-occurrence:patch', id, startDate: date, changes })
+    database.applyMutations([patch(first, { subTasks: { [`${id}-a`]: { completed: true } } })])
+    otherWindow.applyMutations([patch(first, { subTasks: { [`${id}-b`]: { completed: true } } })])
+    otherWindow.applyMutations([patch(second, { completed: true })])
+    let observed = database.readStore().tasks.find((task) => task.id === id)
+    assert.equal(observed.occurrenceStates[first].completed, true)
+    assert.equal(observed.occurrenceStates[second].completed, true)
+    assert.equal(observed.completed, false)
+    assert.ok(observed.subTasks.every((child) => !child.completed))
+    database.applyMutations([patch(first, { deletedAt: FIXED_NOW.toISOString(), previousCompleted: false })])
+    otherWindow.applyMutations([patch(first, { completed: false })])
+    observed = database.readStore().tasks.find((task) => task.id === id)
+    assert.equal(observed.occurrenceStates[first].previousCompleted, true)
+    assert.equal(observed.occurrenceStates[first].completed, true, 'stale check must not revive a deleted occurrence')
+    assert.equal(observed.occurrenceStates[second].deletedAt, null)
+    assert.equal(observed.deletedAt, null)
+    otherWindow.close()
+    database.close()
+    const reopened = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW.getTime() + RETENTION_MS + 1) })
+    const persisted = reopened.readStore().tasks.find((task) => task.id === id)
+    assert.ok(persisted.occurrenceStates[first].deletedAt, 'expiry must not regenerate an old deleted occurrence')
+    assert.equal(persisted.occurrenceStates[second].completed, true)
+    assert.equal(persisted.deletedAt, null)
+    reopened.applyMutations([patch(first, { deletedAt: null, previousCompleted: null })])
+    assert.equal(reopened.readStore().tasks.find((task) => task.id === id).occurrenceStates[first].completed, true)
+    reopened.close()
+  })
+}
+
+test('occurrence initialization cannot overwrite newer checks, and v8 data upgrades intact', (t) => {
+  const paths = tempPaths(t)
+  let database = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW) })
+  database.applyMutations([{ type: 'task:create', task: makeTask({ scheduleType: 'monthly-date', completed: true,
+    completedAt: FIXED_NOW.toISOString() }) }])
+  database.close()
+  const old = new DatabaseSync(paths.databasePath)
+  old.exec('ALTER TABLE tasks DROP COLUMN occurrence_states_json; DELETE FROM schema_migrations WHERE version = 9; PRAGMA user_version = 8;')
+  old.close()
+  database = createDaylineDatabase({ ...paths, now: () => new Date(FIXED_NOW) })
+  const source = database.readStore().tasks.find((task) => task.id === 'task-1')
+  assert.equal(source.completed, true)
+  assert.equal(source.occurrenceStates, undefined)
+  assert.equal(database.readDiagnostics().schemaVersion, 9)
+  database.applyMutations([{ type: 'task-occurrence:patch', id: 'task-1', startDate: '2026-09-09', changes: { completed: false } }])
+  database.applyMutations([{ type: 'task-occurrence:patch', id: 'task-1', startDate: '2026-09-09', changes: { completed: true }, initialize: true }])
+  const result = database.readStore().tasks.find((task) => task.id === 'task-1')
+  assert.equal(result.occurrenceStates['2026-09-09'].completed, false)
+  assert.equal(result.completed, true, 'legacy shared value remains preserved, separate from occurrence overrides')
   database.close()
 })
 
@@ -1218,7 +1279,7 @@ test('records cached update consent and reconciles an exact installed target off
   assert.equal(inspected.prepare(`
     SELECT COUNT(*) AS count FROM app_meta WHERE key = 'installed_release_history_v1'
   `).get().count, 1)
-  assert.equal(inspected.prepare('PRAGMA user_version').get().user_version, 8)
+  assert.equal(inspected.prepare('PRAGMA user_version').get().user_version, 9)
   inspected.close()
 })
 

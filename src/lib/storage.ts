@@ -10,6 +10,7 @@ import type {
   Task,
   TaskColor,
   TaskPatch,
+  TaskOccurrencePatch,
   TaskTag,
   TaskTagPatch,
   TaskTemplate,
@@ -17,6 +18,7 @@ import type {
 } from '../types'
 import { addDaysKey, isDateKey, todayKey } from '../domain/date'
 import { purgeExpired } from '../domain/tasks'
+import { applyOccurrencePatch, normalizeOccurrenceStates, occurrenceStateFromTask, taskForOccurrence, taskOccurrenceStates } from '../domain/taskOccurrences'
 import { normalizeTaskScheduleType } from '../domain/taskSchedule'
 
 const BROWSER_STORAGE_KEY = 'dayline-browser-store-v1'
@@ -218,6 +220,7 @@ function normalizeTask(
     createdAt,
     updatedAt: timestamp(raw.updatedAt, createdAt),
     subTasks,
+    ...(raw.occurrenceStates ? { occurrenceStates: normalizeOccurrenceStates(raw.occurrenceStates) } : {}),
   }
 }
 
@@ -375,6 +378,22 @@ function storeMutations(previousStore: DaylineStore, nextStore: DaylineStore): S
     }
     if (Object.keys(changes).length > 0) mutations.push({ type: 'task:patch', id: task.id, changes })
     mutations.push(...childMutations)
+    for (const [startDate, state] of Object.entries(task.occurrenceStates ?? {})) {
+      const legacy = taskOccurrenceStates(previous)[startDate]
+      if (!previous.occurrenceStates && legacy) {
+        mutations.push({ type: 'task-occurrence:patch', id: task.id, startDate, changes: legacy, initialize: true })
+      }
+      const before = legacy ?? occurrenceStateFromTask(taskForOccurrence(previous, startDate))
+      const subTasks = Object.fromEntries(Object.entries(state.subTasks).filter(([id, status]) =>
+        JSON.stringify(before?.subTasks[id]) !== JSON.stringify(status)))
+      const changes: TaskOccurrencePatch = {}
+      for (const field of ['completed', 'completedAt', 'deletedAt', 'previousCompleted', 'updatedAt'] as const) {
+        if (Object.keys(subTasks).length > 0 && (field === 'completed' || field === 'completedAt')) continue
+        if (!Object.is(before?.[field], state[field])) Object.assign(changes, { [field]: state[field] })
+      }
+      if (Object.keys(subTasks).length > 0) changes.subTasks = subTasks
+      if (Object.keys(changes).length > 0) mutations.push({ type: 'task-occurrence:patch', id: task.id, startDate, changes })
+    }
   }
 
   const previousNotes = new Map(previousStore.dailyNotes.map((note) => [note.id, note]))
@@ -452,6 +471,11 @@ function applyBrowserMutations(currentStore: DaylineStore, mutations: StoreMutat
     ...mutations.filter((mutation) => mutation.type !== 'tag:create'),
   ]
   for (const mutation of orderedMutations) {
+    if (mutation.type === 'task-occurrence:patch') {
+      tasks = tasks.map((task) => task.id === mutation.id && !(mutation.initialize && task.occurrenceStates?.[mutation.startDate])
+        ? applyOccurrencePatch(task, mutation.startDate, mutation.changes) : task)
+      continue
+    }
     if (mutation.type === 'task:create') {
       if (!tasks.some((task) => task.id === mutation.task.id)) tasks.push(mutation.task)
       continue
