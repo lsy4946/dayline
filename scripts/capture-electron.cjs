@@ -5048,7 +5048,7 @@ app.whenReady().then(async () => {
       animation-duration: 115ms !important;
     }
   `)
-  const calendarMotionSnapshot = () => runIn(mainWindow, `(() => {
+  const readCalendarMotion = `() => {
     const grid = document.querySelector('.calendar-grid')
     const card = document.querySelector('.calendar-card')
     if (!grid || !card) return null
@@ -5076,7 +5076,26 @@ app.whenReady().then(async () => {
       noPageOverflow: document.documentElement.scrollWidth <= innerWidth + 1
         && document.documentElement.scrollHeight <= innerHeight + 1,
     }
+  }`
+  const calendarMotionSnapshot = () => runIn(mainWindow, `(${readCalendarMotion})()`)
+  // The renderer can finish a 75 ms phase before the next IPC round trip.
+  // Sample each committed phase in the renderer, including its actual CSS.
+  await runIn(mainWindow, `(() => {
+    const read = ${readCalendarMotion}
+    const samples = []
+    const observer = new MutationObserver(() => samples.push(read()))
+    observer.observe(document.querySelector('.calendar-grid'), {
+      attributes: true, attributeFilter: ['data-week-motion-phase', 'data-week-motion-sequence'],
+    })
+    window.__daylineMotion = { samples, observer }
   })()`)
+  const waitForMotion = (phase, direction, start, after = 0) => waitForRenderer(
+    mainWindow,
+    `window.__daylineMotion.samples.find(sample => sample.phase === '${phase}'
+      && sample.direction === '${direction}' && sample.sequence > ${after}
+      && sample.start === '${start}')`,
+    `week scroll ${direction} ${phase} at ${start} after sequence ${after}`,
+  )
   const wasMainWindowVisibleForWheelQa = mainWindow.isVisible()
   if (!wasMainWindowVisibleForWheelQa) {
     mainWindow.showInactive()
@@ -5133,13 +5152,7 @@ app.whenReady().then(async () => {
   // starts a fresh, visibly restarted transition for the second input.
   const downwardWheel = await dispatchCalendarWheel({ deltaY: 120 })
   assert.equal(downwardWheel.defaultPrevented, true)
-  await waitForRenderer(
-    mainWindow,
-    `document.querySelector('.calendar-grid')?.dataset.weekMotionPhase === 'exit'
-      && document.querySelector('.calendar-grid')?.dataset.weekMotionDirection === 'down'`,
-    'first downward week-scroll exit motion',
-  )
-  const firstDownwardExit = await calendarMotionSnapshot()
+  const firstDownwardExit = await waitForMotion('exit', 'down', wheelStart)
   assert.ok(firstDownwardExit?.sequence, 'First downward exit must expose its motion sequence')
   assert.equal(firstDownwardExit.start, wheelStart, 'The first pending week is not committed before interruption')
   assert.equal(firstDownwardExit.busy, 'true')
@@ -5156,17 +5169,7 @@ app.whenReady().then(async () => {
     { deltaY: 120, trusted: true, targetInsideGrid: true, defaultPrevented: true },
     'A real hit-tested wheel must reach and interrupt the moving calendar grid',
   )
-  await waitForRenderer(
-    mainWindow,
-    `document.querySelector('.calendar-grid')?.dataset.weekMotionPhase === 'exit'
-      && document.querySelector('.calendar-grid')?.dataset.weekMotionDirection === 'down'
-      && Number(document.querySelector('.calendar-grid')?.dataset.weekMotionSequence)
-        > ${firstDownwardExit.sequence}
-      && document.querySelector('.calendar-grid')?.dataset.viewStart
-        === ${JSON.stringify(addDaysKey(wheelStart, 7))}`,
-    'second downward motion after fast-forwarding the interrupted exit',
-  )
-  const secondDownwardExit = await calendarMotionSnapshot()
+  const secondDownwardExit = await waitForMotion('exit', 'down', addDaysKey(wheelStart, 7), firstDownwardExit.sequence)
   assert.ok(secondDownwardExit, 'Second downward exit motion must be measurable')
   assert.equal(secondDownwardExit.animationDuration, '0.075s')
   assert.notEqual(
@@ -5174,15 +5177,8 @@ app.whenReady().then(async () => {
     firstDownwardExit.animationName,
     'Sequence alternation must restart the same-direction CSS animation',
   )
-  await waitForRenderer(
-    mainWindow,
-    `document.querySelector('.calendar-grid')?.dataset.weekMotionPhase === 'enter'
-      && document.querySelector('.calendar-grid')?.dataset.weekMotionDirection === 'down'
-      && document.querySelector('.calendar-grid')?.dataset.viewStart
-        === ${JSON.stringify(addDaysKey(wheelStart, 14))}`,
-    'two accepted downward inputs committed exactly two weeks',
-  )
-  const secondDownwardEnter = await calendarMotionSnapshot()
+  const secondDownwardEnter = await waitForMotion('enter', 'down', addDaysKey(wheelStart, 14), firstDownwardExit.sequence)
+  assert.equal(secondDownwardEnter.sequence, secondDownwardExit.sequence)
   assert.equal(secondDownwardEnter?.animationDuration, '0.115s')
   assert.match(secondDownwardEnter?.animationName ?? '', /^calendar-week-enter-from-bottom(?:-alternate)?$/)
 
@@ -5194,25 +5190,9 @@ app.whenReady().then(async () => {
     { deltaY: -120, trusted: true, targetInsideGrid: true, defaultPrevented: true },
     'Opposite native wheel during enter must be accepted immediately',
   )
-  await waitForRenderer(
-    mainWindow,
-    `document.querySelector('.calendar-grid')?.dataset.weekMotionPhase === 'exit'
-      && document.querySelector('.calendar-grid')?.dataset.weekMotionDirection === 'up'
-      && Number(document.querySelector('.calendar-grid')?.dataset.weekMotionSequence)
-        > ${secondDownwardExit.sequence}
-      && document.querySelector('.calendar-grid')?.dataset.viewStart
-        === ${JSON.stringify(addDaysKey(wheelStart, 14))}`,
-    'upward exit immediately replaced the interrupted enter',
-  )
-  await waitForRenderer(
-    mainWindow,
-    `document.querySelector('.calendar-grid')?.dataset.weekMotionPhase === 'enter'
-      && document.querySelector('.calendar-grid')?.dataset.weekMotionDirection === 'up'
-      && document.querySelector('.calendar-grid')?.dataset.viewStart
-        === ${JSON.stringify(addDaysKey(wheelStart, 7))}`,
-    'down, down, up wheel sequence preserved the exact algebraic one-week shift',
-  )
-  const upwardEnter = await calendarMotionSnapshot()
+  const upwardExit = await waitForMotion('exit', 'up', addDaysKey(wheelStart, 14), secondDownwardExit.sequence)
+  const upwardEnter = await waitForMotion('enter', 'up', addDaysKey(wheelStart, 7), secondDownwardExit.sequence)
+  assert.equal(upwardEnter.sequence, upwardExit.sequence)
   assert.equal(upwardEnter?.animationDuration, '0.115s')
   assert.match(upwardEnter?.animationName ?? '', /^calendar-week-enter-from-top(?:-alternate)?$/)
   await waitForRenderer(
@@ -5227,28 +5207,10 @@ app.whenReady().then(async () => {
   // applies the second, so the two accepted inputs cancel exactly.
   const oppositeExitStart = await dispatchCalendarWheel({ deltaY: 120 })
   assert.equal(oppositeExitStart.defaultPrevented, true)
-  await waitForRenderer(
-    mainWindow,
-    `document.querySelector('.calendar-grid')?.dataset.weekMotionPhase === 'exit'
-      && document.querySelector('.calendar-grid')?.dataset.weekMotionDirection === 'down'`,
-    'opposite-direction exit setup',
-  )
-  const oppositeExitSequence = await runIn(
-    mainWindow,
-    `Number(document.querySelector('.calendar-grid')?.dataset.weekMotionSequence)`,
-  )
+  const oppositeExit = await waitForMotion('exit', 'down', addDaysKey(wheelStart, 7), upwardEnter.sequence)
   const reverseDuringExit = await dispatchCalendarWheel({ deltaY: -120 })
   assert.equal(reverseDuringExit.defaultPrevented, true)
-  await waitForRenderer(
-    mainWindow,
-    `document.querySelector('.calendar-grid')?.dataset.weekMotionPhase === 'exit'
-      && document.querySelector('.calendar-grid')?.dataset.weekMotionDirection === 'up'
-      && Number(document.querySelector('.calendar-grid')?.dataset.weekMotionSequence)
-        > ${oppositeExitSequence}
-      && document.querySelector('.calendar-grid')?.dataset.viewStart
-        === ${JSON.stringify(addDaysKey(wheelStart, 14))}`,
-    'opposite wheel replaced an active exit after committing it',
-  )
+  await waitForMotion('exit', 'up', addDaysKey(wheelStart, 14), oppositeExit.sequence)
   await waitForRenderer(
     mainWindow,
     `document.querySelector('.calendar-grid')?.dataset.viewStart === ${JSON.stringify(addDaysKey(wheelStart, 7))}
@@ -5259,6 +5221,7 @@ app.whenReady().then(async () => {
   assert.equal(downwardSettled?.stableContained, true, 'Settled calendar grid must remain inside its card')
   assert.equal(downwardSettled?.noPageOverflow, true)
 
+  await runIn(mainWindow, 'window.__daylineMotion.observer.disconnect(); delete window.__daylineMotion')
   if (wheelDebuggerAttachedHere && wheelDebugger.isAttached()) wheelDebugger.detach()
   if (!wasMainWindowVisibleForWheelQa) mainWindow.hide()
 
