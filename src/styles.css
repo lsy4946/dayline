@@ -3060,6 +3060,32 @@ input[type="color"]:focus-visible {
   font-size: var(--font-10, 10px);
 }
 
+.shortcut-guide dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 9px 6px;
+  align-items: center;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: var(--font-11, 11px);
+}
+.shortcut-guide dd { margin: 0; text-align: right; }
+.shortcut-guide kbd {
+  display: inline-block;
+  min-width: 21px;
+  padding: 2px 5px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--surface-soft);
+  color: var(--green-deep);
+  font-family: inherit;
+  font-size: var(--font-10, 10px);
+  font-weight: 650;
+  line-height: 1.4;
+  text-align: center;
+}
+
 .settings-toggle {
   display: flex;
   width: 100%;
@@ -3167,7 +3193,7 @@ input[type="color"]:focus-visible {
 
 .tag-manager-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 6px;
   padding: 9px;
@@ -4281,6 +4307,127 @@ input[type="color"]:focus-visible {
 .business-day-toggle[aria-checked="true"] { border-color: #cfe0d5; background: #f4f9f5; }
 .business-day-toggle[aria-checked="true"] .switch-track { background: var(--green); }
 .business-day-toggle[aria-checked="true"] .switch-track > span { transform: translateX(12px); }
+
+/* Keep the action buttons in view when the editor has a long list of subtasks. */
+.task-editor-backdrop { padding: 14px; }
+.task-editor {
+  display: flex;
+  flex-direction: column;
+  width: min(920px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  overflow: hidden;
+}
+.task-editor .modal-header {
+  flex: none;
+  align-items: center;
+  padding: 16px 22px 14px;
+}
+.task-editor .modal-header .eyebrow { margin-bottom: 3px; }
+.task-editor form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+.task-form-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 18px 22px;
+}
+.task-form-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 13px;
+}
+.task-form-column > * { min-width: 0; margin: 0; }
+.task-editor .field-group { gap: 6px; }
+.task-editor .title-input { height: 42px; }
+.task-editor .date-range-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 9px;
+  padding: 12px;
+}
+.task-editor .date-range-heading { margin: 0; gap: 6px; }
+.task-editor .quick-date-row {
+  grid-area: 1 / 2;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.task-editor .quick-date-row button { font-size: var(--font-10, 10px); }
+.task-editor .date-range-inputs { grid-column: 1 / -1; margin: 0; }
+.task-editor .date-range-inputs > label { min-width: 0; font-size: var(--font-10, 10px); }
+.task-editor .date-range-inputs input { height: 36px; }
+.task-editor .date-range-inputs > span { padding-bottom: 8px; }
+.task-editor .modal-time-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+}
+.task-editor .time-toggle { flex: 1; min-height: 34px; padding: 2px; white-space: nowrap; }
+.task-editor .time-toggle strong { font-size: var(--font-11, 11px); }
+.task-editor .time-input-wrap { margin: 0; padding: 0; border: 0; }
+.task-editor .time-input-wrap input { width: auto; min-width: 116px; }
+.task-editor .schedule-picker,
+.task-editor .tag-picker { padding: 10px 12px 12px; }
+.task-editor .schedule-picker-options button { font-size: var(--font-10, 10px); word-break: keep-all; }
+.task-editor .tag-picker-options button {
+  max-width: 100%;
+  font-size: var(--font-10, 10px);
+  min-height: 30px;
+}
+.task-editor .tag-picker-options button[draggable] { cursor: grab; }
+.task-editor .tag-picker-options button[draggable]:active { cursor: grabbing; }
+.task-editor .tag-picker-options button:hover { border-color: var(--green); }
+.tag-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-order-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 9px;
+  color: var(--ink-soft);
+  font-size: var(--font-10, 10px);
+}
+.tag-manager-row > .reorder-handle { opacity: 1; border-radius: 6px; }
+[data-tag-drop-target] { outline: 2px dashed var(--green); outline-offset: 1px; }
+.task-editor .subtask-editor { padding: 12px; }
+.task-editor .subtask-editor-heading small { color: var(--ink-soft); font-size: var(--font-10, 10px); }
+.task-editor .subtask-edit-list { max-height: 164px; overflow-y: auto; scrollbar-width: thin; }
+.task-editor .subtask-edit-row input, .task-editor .subtask-add-row input { font-size: var(--font-11, 11px); }
+.task-editor .task-note-field { flex: 1; }
+.task-editor .task-note-field textarea { flex: 1 0 auto; padding: 9px 12px; }
+.task-editor .modal-footer {
+  flex: none;
+  margin: 0;
+  padding: 13px 22px;
+  background: white;
+}
+.task-editor .modal-footer > span { color: var(--ink-soft); font-size: var(--font-11, 11px); }
+.task-editor .modal-footer button { white-space: nowrap; }
+
+@media (max-width: 820px) {
+  .task-form-body { grid-template-columns: minmax(0, 1fr); gap: 13px; padding: 13px; }
+  .task-editor .modal-header, .task-editor .modal-footer { padding: 10px 13px; }
+}
+@media (max-width: 475px) {
+  .task-editor-backdrop { padding: 6px; }
+  .task-editor { width: calc(100vw - 12px); max-height: calc(100vh - 12px); }
+  .task-editor .date-range-card { display: flex; flex-direction: column; }
+  .task-editor .quick-date-row { justify-content: flex-start; }
+  .task-editor .date-range-inputs { grid-template-columns: minmax(0, 1fr); }
+  .task-editor .date-range-inputs > span { display: none; }
+  .task-editor .schedule-picker-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .task-editor .modal-footer { flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+  .task-editor .modal-footer > span { flex-basis: 100%; }
+  .task-editor .task-state-controls button { padding-inline: 4px; }
+}
 
 /* Compact widget split view */
 .widget-split-body {

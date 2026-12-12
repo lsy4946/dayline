@@ -39,10 +39,12 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
   type FormEvent,
+  type DragEvent,
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
@@ -75,6 +77,7 @@ import {
 } from './domain/dailyNotes'
 import { getCalendarDayTone, getKoreanHoliday } from './domain/koreanHolidays'
 import { parseReleaseNotes } from './domain/releaseNotes'
+import { calendarShortcut, PANEL_KEYS } from './domain/shortcuts'
 import { normalizeTaskScheduleType, taskOccurrenceRanges } from './domain/taskSchedule'
 import { isRecurringTask, occurrenceStateFromTask, taskForOccurrence, taskOccurrenceDueDate, taskOccurrenceStates, tasksInRange } from './domain/taskOccurrences'
 import {
@@ -148,6 +151,7 @@ const UNTAGGED_FILTER = '__untagged__'
 const TEMPLATE_COPY_MIME = 'application/x-dayline-template'
 const TEMPLATE_ORDER_MIME = 'application/x-dayline-template-order'
 const CALENDAR_ORDER_MIME = 'application/x-dayline-calendar-task'
+const TAG_ORDER_MIME = 'application/x-dayline-tag-order'
 const TASK_DATE_MOVE_MIME = 'application/x-dayline-task-date'
 
 type RailPanel = 'templates' | 'filters' | 'tags' | 'appearance' | 'updates' | null
@@ -733,6 +737,7 @@ function useTaskStore() {
 
 function IconButton({
   label,
+  shortcut,
   children,
   onClick,
   className = '',
@@ -747,6 +752,7 @@ function IconButton({
   dataQa,
 }: {
   label: string
+  shortcut?: string
   children: ReactNode
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void
   className?: string
@@ -766,12 +772,13 @@ function IconButton({
       id={id}
       className={`icon-button ${active ? 'is-active' : ''} ${className}`}
       aria-label={label}
+      aria-keyshortcuts={shortcut}
       aria-controls={controls}
       aria-expanded={expanded}
       data-rail-action={railAction}
       data-help-id={dataHelpId}
       data-qa={dataQa}
-      title={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
       onClick={onClick}
       disabled={disabled}
       autoFocus={autoFocus}
@@ -1395,6 +1402,7 @@ function DailyNotesSection({
         {showHeaderAdd && (
           <IconButton
             label="선택한 날짜에 퀵 노트 추가"
+            shortcut={helpId === 'quick-notes' ? 'N' : undefined}
             className="section-add-button"
             dataQa="quick-note-add"
             onClick={() => {
@@ -1537,12 +1545,64 @@ function DailyNotesSection({
   )
 }
 
+type TagReorder = (orderedIds: string[]) => boolean
+
+function useTagOrder(tags: TaskTag[], onReorder: TagReorder) {
+  const [target, setTarget] = useState<string | null>(null)
+  const ordered = useMemo(() => sortedPositioned(tags), [tags])
+  const ids = ordered.map((tag) => tag.id)
+
+  const dropTarget = (id: string) => ({
+    'data-tag-drop-target': target === id || undefined,
+    onDragOver(event: DragEvent<HTMLElement>) {
+      if (!event.dataTransfer.types.includes(TAG_ORDER_MIME)) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      setTarget(id)
+    },
+    onDragLeave(event: DragEvent<HTMLElement>) {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+      setTarget(null)
+    },
+    onDrop(event: DragEvent<HTMLElement>) {
+      const source = event.dataTransfer.getData(TAG_ORDER_MIME)
+      if (!source) return
+      event.preventDefault()
+      setTarget(null)
+      onReorder(droppedIds(ids, source, id))
+    },
+  })
+
+  const handle = (id: string) => ({
+    draggable: true,
+    'aria-keyshortcuts': 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown',
+    onDragStart(event: DragEvent<HTMLButtonElement>) {
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData(TAG_ORDER_MIME, id)
+    },
+    onDragEnd: () => setTarget(null),
+    onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1
+        : event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : null
+      if (!direction) return
+      event.preventDefault()
+      const button = event.currentTarget
+      if (onReorder(movedIds(ids, id, direction))) {
+        window.requestAnimationFrame(() => button.focus())
+      }
+    },
+  })
+  return { ordered, dropTarget, handle }
+}
+
 function TaskModal({
   open,
   initialStartDate,
   initialEndDate,
   task,
   tags,
+  onTagReorder,
   onClose,
   onSave,
   onDelete,
@@ -1552,6 +1612,7 @@ function TaskModal({
   initialEndDate: string
   task: Task | null
   tags: TaskTag[]
+  onTagReorder: TagReorder
   onClose: () => void
   onSave: (
     draft: TaskDraft,
@@ -1576,7 +1637,9 @@ function TaskModal({
   const [newSubTaskTitle, setNewSubTaskTitle] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmUnsaved, setConfirmUnsaved] = useState(false)
-  const defaultTagId = tags[0]?.id ?? null
+  const tagOrder = useTagOrder(tags, onTagReorder)
+  const defaultTag = tagOrder.ordered[0]
+  const defaultTagId = defaultTag?.id ?? null
   const titleInputRef = useRef<HTMLInputElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
@@ -1624,8 +1687,8 @@ function TaskModal({
       startDate: task?.startDate ?? initialStartDate,
       dueDate: task?.dueDate ?? initialEndDate,
       dueTime: task?.dueTime ?? null,
-      color: task?.color ?? 'coral',
-      tagId: task?.tagId ?? defaultTagId,
+      color: task?.color ?? defaultTag?.legacyColor ?? 'coral',
+      tagId: task ? task.tagId : defaultTagId,
       scheduleType: normalizeTaskScheduleType(task?.scheduleType),
       businessDay: task?.businessDay === true,
       subTasks: openingSubTasks,
@@ -1833,7 +1896,7 @@ function TaskModal({
   return (
     <div
       ref={backdropRef}
-      className="modal-backdrop"
+      className="modal-backdrop task-editor-backdrop"
       data-qa="task-modal-backdrop"
       role="presentation"
       onMouseDown={(event) => {
@@ -1841,7 +1904,7 @@ function TaskModal({
       }}
     >
       <section
-        className="task-modal"
+        className="task-modal task-editor"
         data-qa="task-modal"
         data-mode={task ? 'edit' : 'create'}
         data-dirty={draftDirty}
@@ -1865,267 +1928,275 @@ function TaskModal({
         </header>
 
         <form data-qa="task-form" onSubmit={submit}>
-          <label className="field-group task-title-field">
-            <span className="field-label">할 일</span>
-            <input
-              ref={titleInputRef}
-              className="title-input"
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder="무엇을 해야 하나요?"
-              maxLength={240}
-              required
-            />
-          </label>
+          <div className="task-form-body">
+            <div className="task-form-column">
+              <label className="field-group task-title-field">
+                <span className="field-label">할 일</span>
+                <input
+                  ref={titleInputRef}
+                  className="title-input"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  placeholder="무엇을 해야 하나요?"
+                  maxLength={240}
+                  required
+                />
+              </label>
 
-          <section className="subtask-editor" aria-labelledby="subtask-editor-title">
-            <div className="subtask-editor-heading">
-              <div>
-                <span className="field-label" id="subtask-editor-title">
-                  <CornerDownRight size={15} /> 세부 할 일 <span className="optional-label">선택</span>
-                </span>
-                <small>세부 할 일은 캘린더가 아닌 우측 일정 목록에만 보여요.</small>
-              </div>
-              {subTasks.length > 0 && (
-                <span>{subTasks.filter((subTask) => subTask.completed).length}/{subTasks.length} 완료</span>
-              )}
-            </div>
-
-            {subTasks.length > 0 && (
-              <div className="subtask-edit-list">
-                {subTasks.map((subTask) => (
-                  <div
-                    className={`subtask-edit-row ${subTask.completed ? 'is-completed' : ''}`}
-                    data-subtask-id={subTask.id}
-                    key={subTask.id}
-                  >
+              <section className="date-range-card" data-qa="date-range-fields" aria-labelledby="date-range-title">
+                <div className="date-range-heading">
+                  <span className="field-label" id="date-range-title">
+                    <CalendarRange size={15} /> 일정 기간 <span className="required-pill">필수</span>
+                  </span>
+                  <small>{inclusiveDateKeys(startDate, dueDate).length}일</small>
+                </div>
+                <div className="date-range-inputs">
+                  <label>
+                    <span>시작일</span>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onInput={(event) => {
+                        const next = event.currentTarget.value
+                        setStartDate(next)
+                        if (dueDate < next) setDueDate(next)
+                      }}
+                      aria-label="시작 날짜"
+                      required
+                    />
+                  </label>
+                  <span aria-hidden="true">→</span>
+                  <label>
+                    <span>마감일</span>
+                    <input
+                      type="date"
+                      value={dueDate}
+                      min={startDate}
+                      onInput={(event) => setDueDate(event.currentTarget.value < startDate ? startDate : event.currentTarget.value)}
+                      aria-label="마감 날짜"
+                      required
+                    />
+                  </label>
+                </div>
+                <div className="quick-date-row">
+                  {quickDates.map((quick) => (
                     <button
                       type="button"
-                      className="subtask-toggle"
-                      onClick={() => toggleDraftSubTask(subTask.id)}
-                      aria-label={`${subTask.title} ${subTask.completed ? '활성화' : '완료'}`}
-                      aria-pressed={subTask.completed}
-                    >
-                      {subTask.completed && <Check size={11} strokeWidth={3} />}
-                    </button>
-                    <input
-                      value={subTask.title}
-                      onChange={(event) => {
-                        const timestamp = new Date().toISOString()
-                        setSubTasks((current) => current.map((item) => item.id === subTask.id
-                          ? { ...item, title: event.target.value, updatedAt: timestamp }
-                          : item))
-                      }}
-                      maxLength={240}
-                      aria-label="세부 할 일 내용"
-                    />
-                    <IconButton
-                      label={`${subTask.title || '세부 할 일'} 삭제`}
-                      className="subtask-delete"
+                      key={quick.label}
+                      className={startDate === quick.value && dueDate === quick.value ? 'is-selected' : ''}
                       onClick={() => {
-                        setParentStateTouched(false)
-                        setSubTasks((current) => {
-                          const next = current.filter((item) => item.id !== subTask.id)
-                          if (next.length > 0) setCompleted(next.every((item) => item.completed))
-                          return next
-                        })
+                        setStartDate(quick.value)
+                        setDueDate(quick.value)
                       }}
                     >
-                      <Trash2 size={14} />
-                    </IconButton>
+                      {quick.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <div className={`optional-time modal-time-card ${timeEnabled ? 'is-open' : ''}`}>
+                <button
+                  type="button"
+                  className="time-toggle"
+                  role="switch"
+                  aria-checked={timeEnabled}
+                  onClick={() => {
+                    setTimeEnabled((current) => !current)
+                    if (timeEnabled) setDueTime('09:00')
+                  }}
+                >
+                  <span className="switch-track"><span /></span>
+                  <span><strong>마감 시간도 지정</strong></span>
+                  <Clock3 size={17} />
+                </button>
+                {timeEnabled && (
+                  <label className="time-input-wrap">
+                    <input type="time" value={dueTime} onInput={(event) => setDueTime(event.currentTarget.value)} aria-label="마감 시간" />
+                  </label>
+                )}
+              </div>
+
+              <fieldset className="schedule-picker" data-qa="task-schedule-picker">
+                <legend><Repeat2 size={14} aria-hidden="true" /> 일정 방식</legend>
+                <div className="schedule-picker-options" role="radiogroup" aria-label="일정 방식">
+                  {TASK_SCHEDULE_OPTIONS.map((option) => (
+                    <button
+                      type="button"
+                      key={option.value}
+                      data-schedule-type={option.value}
+                      className={scheduleType === option.value ? 'is-selected' : ''}
+                      onClick={() => {
+                        setScheduleType(option.value)
+                        if (option.value !== 'monthly-first' && option.value !== 'monthly-last') {
+                          setBusinessDay(false)
+                        }
+                      }}
+                      aria-pressed={scheduleType === option.value}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                {(scheduleType === 'monthly-first' || scheduleType === 'monthly-last') && (
+                  <button
+                    type="button"
+                    className="business-day-toggle"
+                    role="switch"
+                    aria-checked={businessDay}
+                    onClick={() => setBusinessDay((current) => !current)}
+                  >
+                    <span className="switch-track"><span /></span>
+                    <span>
+                      <strong>영업일 기준</strong>
+                      <small>토·일요일과 공휴일을 제외해 계산해요.</small>
+                    </span>
+                  </button>
+                )}
+              </fieldset>
+
+              {task && (
+                <section className="task-state-card" aria-label="일정 상태 관리">
+                  <div className="task-state-heading">
+                    <div><span>일정 상태</span><small>{task.occurrenceStart ? `${taskRangeLabel(task)} 회차에만 적용돼요. 다른 달의 일정은 유지됩니다.` : '변경 저장을 눌러야 반영돼요.'}</small></div>
+                    <strong className={completed ? 'is-inactive' : 'is-active'}>{completed ? '비활성' : '활성'}</strong>
                   </div>
-                ))}
-              </div>
-            )}
-
-            <div className="subtask-add-row">
-              <Plus size={15} aria-hidden="true" />
-              <input
-                value={newSubTaskTitle}
-                onChange={(event) => setNewSubTaskTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Enter') return
-                  event.preventDefault()
-                  addSubTask()
-                }}
-                placeholder="세부 할 일을 입력하고 Enter"
-                maxLength={240}
-                aria-label="subtask 추가"
-              />
-              <button type="button" onClick={addSubTask} disabled={!newSubTaskTitle.trim()}>
-                추가
-              </button>
+                  <div className="task-state-controls" role="group" aria-label="활성 상태 선택">
+                    <button type="button" className={!completed ? 'is-selected' : ''} aria-pressed={!completed} onClick={() => setParentState(false)}>
+                      <RotateCcw size={14} /> 활성
+                    </button>
+                    <button type="button" className={completed ? 'is-selected' : ''} aria-pressed={completed} onClick={() => setParentState(true)}>
+                      <Check size={14} /> 비활성
+                    </button>
+                    <button type="button" className="task-remove-button" ref={deleteTriggerRef} onClick={() => setConfirmDelete(true)}>
+                      <Trash2 size={14} /> 제거
+                    </button>
+                  </div>
+                </section>
+              )}
             </div>
-          </section>
+            <div className="task-form-column">
+              <fieldset className="tag-picker" data-qa="task-tag-picker">
+                <legend>일정 태그</legend>
+                <div className="tag-picker-options" role="group" aria-label="일정 태그">
+                  <button type="button" className={tagId === null ? 'is-selected' : ''} onClick={() => setTagId(null)} aria-pressed={tagId === null}>
+                    <span className="tag-swatch is-neutral" /> 없음
+                  </button>
+                  {tagOrder.ordered.map((tag) => (
+                    <button
+                      type="button"
+                      key={tag.id}
+                      data-tag-id={tag.id}
+                      {...tagOrder.dropTarget(tag.id)}
+                      {...tagOrder.handle(tag.id)}
+                      title={`${tag.name} · 드래그 또는 Alt+←/→로 순서 이동`}
+                      className={tagId === tag.id ? 'is-selected' : ''}
+                      onClick={() => {
+                        setTagId(tag.id)
+                        if (tag.legacyColor) setColor(tag.legacyColor)
+                      }}
+                      aria-pressed={tagId === tag.id}
+                    >
+                      <span className="tag-swatch" style={{ background: tag.color }} /> <span className="tag-name">{tag.name}</span>
+                    </button>
+                  ))}
+                </div>
+                <small className="tag-order-hint"><GripVertical size={13} /> 드래그 또는 Alt + ←/→로 순서 변경 · 즉시 저장</small>
+              </fieldset>
 
-          <section className="date-range-card" data-qa="date-range-fields" aria-labelledby="date-range-title">
-            <div className="date-range-heading">
-              <span className="field-label" id="date-range-title">
-                <CalendarRange size={15} /> 일정 기간 <span className="required-pill">필수</span>
-              </span>
-              <small>{inclusiveDateKeys(startDate, dueDate).length}일</small>
-            </div>
-            <div className="date-range-inputs">
-              <label>
-                <span>시작일</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  onInput={(event) => {
-                    const next = event.currentTarget.value
-                    setStartDate(next)
-                    if (dueDate < next) setDueDate(next)
-                  }}
-                  aria-label="시작 날짜"
-                  required
+              <section className="subtask-editor" aria-labelledby="subtask-editor-title">
+                <div className="subtask-editor-heading">
+                  <div>
+                    <span className="field-label" id="subtask-editor-title">
+                      <CornerDownRight size={15} /> 세부 할 일 <span className="optional-label">선택</span>
+                    </span>
+                    <small>오른쪽 일정 목록에 표시돼요.</small>
+                  </div>
+                  {subTasks.length > 0 && (
+                    <span>{subTasks.filter((subTask) => subTask.completed).length}/{subTasks.length} 완료</span>
+                  )}
+                </div>
+
+                {subTasks.length > 0 && (
+                  <div className="subtask-edit-list">
+                    {subTasks.map((subTask) => (
+                      <div
+                        className={`subtask-edit-row ${subTask.completed ? 'is-completed' : ''}`}
+                        data-subtask-id={subTask.id}
+                        key={subTask.id}
+                      >
+                        <button
+                          type="button"
+                          className="subtask-toggle"
+                          onClick={() => toggleDraftSubTask(subTask.id)}
+                          aria-label={`${subTask.title} ${subTask.completed ? '활성화' : '완료'}`}
+                          aria-pressed={subTask.completed}
+                        >
+                          {subTask.completed && <Check size={11} strokeWidth={3} />}
+                        </button>
+                        <input
+                          value={subTask.title}
+                          onChange={(event) => {
+                            const timestamp = new Date().toISOString()
+                            setSubTasks((current) => current.map((item) => item.id === subTask.id
+                              ? { ...item, title: event.target.value, updatedAt: timestamp }
+                              : item))
+                          }}
+                          maxLength={240}
+                          aria-label="세부 할 일 내용"
+                        />
+                        <IconButton
+                          label={`${subTask.title || '세부 할 일'} 삭제`}
+                          className="subtask-delete"
+                          onClick={() => {
+                            setParentStateTouched(false)
+                            setSubTasks((current) => {
+                              const next = current.filter((item) => item.id !== subTask.id)
+                              if (next.length > 0) setCompleted(next.every((item) => item.completed))
+                              return next
+                            })
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </IconButton>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="subtask-add-row">
+                  <Plus size={15} aria-hidden="true" />
+                  <input
+                    value={newSubTaskTitle}
+                    onChange={(event) => setNewSubTaskTitle(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                      event.preventDefault()
+                      addSubTask()
+                    }}
+                    placeholder="세부 할 일을 입력하고 Enter"
+                    maxLength={240}
+                    aria-label="subtask 추가"
+                  />
+                  <button type="button" onClick={addSubTask} disabled={!newSubTaskTitle.trim()}>
+                    추가
+                  </button>
+                </div>
+              </section>
+
+              <label className="field-group task-note-field">
+                <span className="field-label">메모 <span className="optional-label">선택</span></span>
+                <textarea
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                  placeholder="필요한 맥락이나 준비물을 적어두세요."
+                  aria-label="일정 메모"
+                  rows={3}
+                  maxLength={2000}
                 />
               </label>
-              <span aria-hidden="true">→</span>
-              <label>
-                <span>마감일</span>
-                <input
-                  type="date"
-                  value={dueDate}
-                  min={startDate}
-                  onInput={(event) => setDueDate(event.currentTarget.value < startDate ? startDate : event.currentTarget.value)}
-                  aria-label="마감 날짜"
-                  required
-                />
-              </label>
             </div>
-            <div className="quick-date-row">
-              {quickDates.map((quick) => (
-                <button
-                  type="button"
-                  key={quick.label}
-                  className={startDate === quick.value && dueDate === quick.value ? 'is-selected' : ''}
-                  onClick={() => {
-                    setStartDate(quick.value)
-                    setDueDate(quick.value)
-                  }}
-                >
-                  {quick.label}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {task && (
-            <section className="task-state-card" aria-label="일정 상태 관리">
-              <div className="task-state-heading">
-                <div><span>일정 상태</span><small>{task.occurrenceStart ? `${taskRangeLabel(task)} 회차에만 적용돼요. 다른 달의 일정은 유지됩니다.` : '변경 저장을 눌러야 반영돼요.'}</small></div>
-                <strong className={completed ? 'is-inactive' : 'is-active'}>{completed ? '비활성' : '활성'}</strong>
-              </div>
-              <div className="task-state-controls" role="group" aria-label="활성 상태 선택">
-                <button type="button" className={!completed ? 'is-selected' : ''} aria-pressed={!completed} onClick={() => setParentState(false)}>
-                  <RotateCcw size={14} /> 활성
-                </button>
-                <button type="button" className={completed ? 'is-selected' : ''} aria-pressed={completed} onClick={() => setParentState(true)}>
-                  <Check size={14} /> 비활성
-                </button>
-                <button type="button" className="task-remove-button" ref={deleteTriggerRef} onClick={() => setConfirmDelete(true)}>
-                  <Trash2 size={14} /> 제거
-                </button>
-              </div>
-            </section>
-          )}
-
-          <div className={`optional-time modal-time-card ${timeEnabled ? 'is-open' : ''}`}>
-            <button
-              type="button"
-              className="time-toggle"
-              role="switch"
-              aria-checked={timeEnabled}
-              onClick={() => {
-                setTimeEnabled((current) => !current)
-                if (timeEnabled) setDueTime('09:00')
-              }}
-            >
-              <span className="switch-track"><span /></span>
-              <span><strong>마감 시간도 지정</strong><small>필요할 때만 추가하세요</small></span>
-              <Clock3 size={17} />
-            </button>
-            {timeEnabled && (
-              <label className="time-input-wrap">
-                <span>마감 시간</span>
-                <input type="time" value={dueTime} onInput={(event) => setDueTime(event.currentTarget.value)} aria-label="마감 시간" />
-              </label>
-            )}
           </div>
-
-          <label className="field-group task-note-field">
-            <span className="field-label">메모 <span className="optional-label">선택</span></span>
-            <textarea
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              placeholder="필요한 맥락이나 준비물을 적어두세요."
-              aria-label="일정 메모"
-              rows={3}
-              maxLength={2000}
-            />
-          </label>
-
-          <fieldset className="tag-picker" data-qa="task-tag-picker">
-            <legend>일정 태그</legend>
-            <div className="tag-picker-options" role="radiogroup" aria-label="일정 태그">
-              <button type="button" className={tagId === null ? 'is-selected' : ''} onClick={() => setTagId(null)} aria-pressed={tagId === null}>
-                <span className="tag-swatch is-neutral" /> 없음
-              </button>
-              {sortedPositioned(tags).map((tag) => (
-                <button
-                  type="button"
-                  key={tag.id}
-                  data-tag-id={tag.id}
-                  className={tagId === tag.id ? 'is-selected' : ''}
-                  onClick={() => {
-                    setTagId(tag.id)
-                    if (tag.legacyColor) setColor(tag.legacyColor)
-                  }}
-                  aria-pressed={tagId === tag.id}
-                >
-                  <span className="tag-swatch" style={{ background: tag.color }} /> {tag.name}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-
-          <fieldset className="schedule-picker" data-qa="task-schedule-picker">
-            <legend><Repeat2 size={14} aria-hidden="true" /> 일정 방식</legend>
-            <div className="schedule-picker-options" role="radiogroup" aria-label="일정 방식">
-              {TASK_SCHEDULE_OPTIONS.map((option) => (
-                <button
-                  type="button"
-                  key={option.value}
-                  data-schedule-type={option.value}
-                  className={scheduleType === option.value ? 'is-selected' : ''}
-                  onClick={() => {
-                    setScheduleType(option.value)
-                    if (option.value !== 'monthly-first' && option.value !== 'monthly-last') {
-                      setBusinessDay(false)
-                    }
-                  }}
-                  aria-pressed={scheduleType === option.value}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-            {(scheduleType === 'monthly-first' || scheduleType === 'monthly-last') && (
-              <button
-                type="button"
-                className="business-day-toggle"
-                role="switch"
-                aria-checked={businessDay}
-                onClick={() => setBusinessDay((current) => !current)}
-              >
-                <span className="switch-track"><span /></span>
-                <span>
-                  <strong>영업일 기준</strong>
-                  <small>토·일요일과 공휴일을 제외해 계산해요.</small>
-                </span>
-              </button>
-            )}
-          </fieldset>
 
           <footer className="modal-footer">
             <span data-qa="task-schedule-description">
@@ -3098,17 +3169,19 @@ function FilterPanel({
 
 function TagManagerRow({
   tag,
+  order,
   onUpdate,
   onDelete,
 }: {
   tag: TaskTag
+  order: ReturnType<typeof useTagOrder>
   onUpdate: (id: string, changes: Partial<Pick<TaskTag, 'name' | 'color'>>) => boolean
   onDelete: (id: string) => void
 }) {
   const [name, setName] = useState(tag.name)
   useEffect(() => setName(tag.name), [tag.name])
   return (
-    <article className="tag-manager-row" data-tag-id={tag.id}>
+    <article className="tag-manager-row" data-tag-id={tag.id} {...order.dropTarget(tag.id)}>
       <div className="tag-color-controls" role="group" aria-label={`${tag.name} 색상 선택`}>
         {TAG_PALETTE.map((color) => (
           <button
@@ -3127,6 +3200,15 @@ function TagManagerRow({
           onChange={(event) => onUpdate(tag.id, { color: event.target.value })}
         />
       </div>
+      <button
+        type="button"
+        className="reorder-handle"
+        aria-label={`${tag.name} 태그 순서 이동`}
+        title="드래그 또는 Alt+↑/↓로 순서 이동"
+        {...order.handle(tag.id)}
+      >
+        <GripVertical size={16} />
+      </button>
       <input
         value={name}
         aria-label={`${tag.name} 이름`}
@@ -3225,6 +3307,23 @@ function GeneralSettingsPanel({
             />
           </div>
         </section>
+        <section className="settings-card shortcut-guide" aria-label="키보드 단축키">
+          <div className="settings-heading">키보드 단축키</div>
+          <dl>
+            <dt>날짜 이동</dt><dd><kbd>W A S D</kbd> / <kbd>↑ ← ↓ →</kbd></dd>
+            <dt>기간 선택</dt><dd><kbd>Shift</kbd> + 이동 키</dd>
+            <dt>이전 달 / 다음 달</dt><dd><kbd>Q</kbd> / <kbd>E</kbd></dd>
+            <dt>이전 해 / 다음 해</dt><dd><kbd>Shift</kbd> + <kbd>Q</kbd> / <kbd>E</kbd></dd>
+            <dt>새 일정</dt><dd><kbd>C</kbd></dd>
+            <dt>퀵 노트</dt><dd><kbd>N</kbd></dd>
+            <dt>선택한 날의 전체 일정</dt><dd><kbd>V</kbd></dd>
+            <dt>좌측 메뉴 접기·열기</dt><dd><kbd>M</kbd></dd>
+            <dt>태그 필터</dt><dd><kbd>{PANEL_KEYS.filters}</kbd></dd>
+            <dt>반복 일정</dt><dd><kbd>{PANEL_KEYS.templates}</kbd></dd>
+            <dt>태그 설정</dt><dd><kbd>{PANEL_KEYS.tags}</kbd></dd>
+            <dt>일반 설정</dt><dd><kbd>{PANEL_KEYS.appearance}</kbd></dd>
+          </dl>
+        </section>
       </div>
     </aside>
   )
@@ -3232,12 +3331,14 @@ function GeneralSettingsPanel({
 
 function TagSettingsPanel({
   tags,
+  onTagReorder,
   onTagCreate,
   onTagUpdate,
   onTagDelete,
   onClose,
 }: {
   tags: TaskTag[]
+  onTagReorder: TagReorder
   onTagCreate: (name: string, color: string) => boolean
   onTagUpdate: (id: string, changes: Partial<Pick<TaskTag, 'name' | 'color'>>) => boolean
   onTagDelete: (id: string) => void
@@ -3245,19 +3346,20 @@ function TagSettingsPanel({
 }) {
   const [newTagName, setNewTagName] = useState('')
   const [newTagColor, setNewTagColor] = useState(TAG_PALETTE[5])
+  const order = useTagOrder(tags, onTagReorder)
   return (
     <aside id="rail-panel-tags" className="rail-flyout is-wide" data-qa="tag-settings-panel" aria-labelledby="rail-action-tags">
       <header className="flyout-header">
         <div><span className="eyebrow">TAGS</span><h2>태그 설정</h2></div>
         <IconButton label="태그 설정 닫기" onClick={onClose} autoFocus><X size={17} /></IconButton>
       </header>
-      <p className="flyout-intro">일정에 사용할 태그의 이름과 색상을 관리해요.</p>
+      <p className="flyout-intro">손잡이를 끌거나 Alt + ↑/↓로 순서를 바꿔요. 첫 번째 태그는 새 일정에 기본으로 선택됩니다.</p>
       <div className="settings-scroll">
         <section className="settings-card tag-manager">
           <div className="settings-heading"><span>태그 관리</span><strong>{tags.length}</strong></div>
           <div className="tag-manager-list">
-            {sortedPositioned(tags).map((tag) => (
-              <TagManagerRow key={tag.id} tag={tag} onUpdate={onTagUpdate} onDelete={onTagDelete} />
+            {order.ordered.map((tag) => (
+              <TagManagerRow key={tag.id} tag={tag} order={order} onUpdate={onTagUpdate} onDelete={onTagDelete} />
             ))}
           </div>
           <div className="tag-create-row">
@@ -3342,7 +3444,7 @@ function TemplateModal({
       title: template?.title ?? '',
       note: template?.note ?? '',
       dueTime: template?.dueTime ?? null,
-      tagId: template?.tagId ?? defaultTag?.id ?? null,
+      tagId: template ? template.tagId : defaultTag?.id ?? null,
       legacyColor: template?.legacyColor ?? defaultTag?.legacyColor ?? 'coral',
       durationDays: clamp(Math.round(template?.durationDays ?? 1), 1, 365),
       subTaskTitles: (template?.subTaskTitles ?? []).map((item) => item.trim()).filter(Boolean),
@@ -3859,6 +3961,7 @@ interface SharedViewProps {
   onTagCreate: (name: string, color: string) => boolean
   onTagUpdate: (id: string, changes: Partial<Pick<TaskTag, 'name' | 'color'>>) => boolean
   onTagDelete: (id: string) => void
+  onTagReorder: TagReorder
   onTemplateSave: (draft: TemplateDraft, id?: string, openingSnapshot?: TaskTemplate) => boolean
   onTemplateDelete: (id: string) => boolean
   onTemplateInstantiate: (id: string, startDate: string) => boolean
@@ -3914,6 +4017,7 @@ function MainView(props: SharedViewProps) {
   const [recoveryOpen, setRecoveryOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [noteComposerOpen, setNoteComposerOpen] = useState(false)
+  const [noteCreateRequest, setNoteCreateRequest] = useState(0)
   const [railPanel, setRailPanel] = useState<RailPanel>(null)
   const [railCollapsed, setRailCollapsed] = useState(false)
   const [templateModalOpen, setTemplateModalOpen] = useState(false)
@@ -4377,12 +4481,13 @@ function MainView(props: SharedViewProps) {
     setModalOpen(true)
   }
 
-  const chooseDate = (key: string) => {
+  const chooseDate = (key: string, anchor = key) => {
     if (calendarWeekMotionActiveRef.current) cancelCalendarWeekMotion()
     setSelectedDate(key)
-    setSelectedRange({ startDate: key, endDate: key })
+    setSelectedRange(normalizedRange(anchor, key))
     const date = fromDateKey(key)
-    if (date.getMonth() !== month.getMonth() || date.getFullYear() !== month.getFullYear()) {
+    if (date.getMonth() !== month.getMonth() || date.getFullYear() !== month.getFullYear()
+      || key < days[0].key || key > days[days.length - 1].key) {
       const nextMonth = startOfMonth(date)
       setMonth(nextMonth)
       const nextStart = calendarDays(nextMonth)[0].key
@@ -4432,6 +4537,8 @@ function MainView(props: SharedViewProps) {
   const beginRange = (event: ReactPointerEvent<HTMLDivElement>, key: string) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return
     event.preventDefault()
+    event.currentTarget.focus({ preventScroll: true })
+    if (event.shiftKey) return
     rangeAnchorRef.current = key
     rangeMovedRef.current = false
     setSelectedDate(key)
@@ -4573,8 +4680,66 @@ function MainView(props: SharedViewProps) {
 
   const toggleRailPanel = (panel: Exclude<RailPanel, null>) => {
     setRecoveryOpen(false)
+    setRailCollapsed(false)
     setRailPanel((current) => current === panel ? null : panel)
   }
+
+  const toggleRail = () => {
+    setRailPanel(null)
+    setRecoveryOpen(false)
+    setRailCollapsed(!railCollapsed)
+    const focusId = railCollapsed ? 'rail-brand-toggle' : 'rail-open-button'
+    window.setTimeout(() => document.getElementById(focusId)?.focus())
+  }
+
+  const selectionAnchor = selectedDate === selectedRange.startDate ? selectedRange.endDate : selectedRange.startDate
+  const handleShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (loading || modalOpen || templateModalOpen || recoveryOpen || expandedDate || helpOpen
+      || updatePromptOpen || updateState.sessionActive || calendarTaskDragging || templateCalendarDragging
+      || rangeAnchorRef.current || event.keyCode === 229) return
+    const target = event.target instanceof Element ? event.target : document.activeElement
+    if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="separator"], [role="dialog"], [role="alertdialog"]')) return
+    const action = calendarShortcut(event)
+    if (!action) return
+    // A date change resets the note editor. Never discard a draft via a shortcut.
+    if (noteComposerOpen && (action.type === 'move' || action.type === 'navigate')) return
+    event.preventDefault()
+    if (action.type === 'menu') return toggleRail()
+    if (action.type === 'panel') return toggleRailPanel(action.panel)
+    setRailPanel(null)
+    switch (action.type) {
+      case 'move': {
+        const next = addDaysKey(selectedDate, action.days)
+        if (!isDateKey(next)) return
+        setCalendarView('calendar')
+        chooseDate(next, action.extend ? selectionAnchor : next)
+        window.requestAnimationFrame(() => {
+          calendarGridRef.current?.querySelector<HTMLElement>(`.calendar-cell[data-date="${next}"]`)?.focus({ preventScroll: true })
+        })
+        break
+      }
+      case 'navigate':
+        navigateMonth(action.months)
+        break
+      case 'create':
+        openCreate()
+        break
+      case 'note':
+        if (noteComposerOpen) document.querySelector<HTMLTextAreaElement>('.daily-note-composer textarea')?.focus()
+        else setNoteCreateRequest((request) => request + 1)
+        break
+      case 'list':
+        cancelCalendarWeekMotion()
+        setExpandedDate(selectedDate)
+        break
+    }
+  })
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => handleShortcut(event)
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   if (loading) {
     return (
@@ -4622,19 +4787,16 @@ function MainView(props: SharedViewProps) {
           aria-controls="side-rail-navigation"
           aria-expanded={true}
           aria-label="좌측 메뉴 접기"
-          title="좌측 메뉴 접기"
-          onClick={() => {
-            setRailPanel(null)
-            setRecoveryOpen(false)
-            setRailCollapsed(true)
-            window.setTimeout(() => document.getElementById('rail-open-button')?.focus())
-          }}
+          aria-keyshortcuts="M"
+          title="좌측 메뉴 접기 (M)"
+          onClick={toggleRail}
         >
           <BrandMark />
         </button>
         <nav aria-label="주요 메뉴">
           <IconButton
             id="rail-action-templates"
+            shortcut={PANEL_KEYS.templates}
             label="반복 일정"
             controls="rail-panel-templates"
             expanded={railPanel === 'templates' && !templateCalendarDragging}
@@ -4647,6 +4809,7 @@ function MainView(props: SharedViewProps) {
           </IconButton>
           <IconButton
             id="rail-action-filters"
+            shortcut={PANEL_KEYS.filters}
             label={`태그 필터${selectedTagIds.size ? ` ${selectedTagIds.size}개 적용 중` : ''}`}
             controls="rail-panel-filters"
             expanded={railPanel === 'filters'}
@@ -4660,6 +4823,7 @@ function MainView(props: SharedViewProps) {
           </IconButton>
           <IconButton
             id="rail-action-tags"
+            shortcut={PANEL_KEYS.tags}
             label="태그 설정"
             controls="rail-panel-tags"
             expanded={railPanel === 'tags'}
@@ -4672,6 +4836,7 @@ function MainView(props: SharedViewProps) {
           </IconButton>
           <IconButton
             id="rail-action-appearance"
+            shortcut={PANEL_KEYS.appearance}
             label="일반 설정"
             controls="rail-panel-appearance"
             expanded={railPanel === 'appearance'}
@@ -4803,6 +4968,7 @@ function MainView(props: SharedViewProps) {
       {railPanel === 'tags' && (
         <TagSettingsPanel
           tags={taskTags}
+          onTagReorder={props.onTagReorder}
           onTagCreate={onTagCreate}
           onTagUpdate={onTagUpdate}
           onTagDelete={onTagDelete}
@@ -4828,10 +4994,8 @@ function MainView(props: SharedViewProps) {
                 controls="side-rail-navigation"
                 expanded={false}
                 dataQa="rail-open-button"
-                onClick={() => {
-                  setRailCollapsed(false)
-                  window.setTimeout(() => document.getElementById('rail-brand-toggle')?.focus())
-                }}
+                shortcut="M"
+                onClick={toggleRail}
               >
                 <PanelLeftOpen size={18} />
               </IconButton>
@@ -4880,6 +5044,8 @@ function MainView(props: SharedViewProps) {
             <button
               type="button"
               className="primary-button header-add"
+              aria-keyshortcuts="C"
+              title="새 일정 (C)"
               data-help-id="create-task"
               onClick={() => openCreate()}
               aria-label={`${formatCompactDate(selectedRange.startDate)}부터 ${formatCompactDate(selectedRange.endDate)}까지 새 일정`}
@@ -4901,11 +5067,11 @@ function MainView(props: SharedViewProps) {
         <section className="calendar-card" data-help-id="calendar" aria-label={`${formatMonthTitle(month)} 일정 캘린더`}>
           <div className="calendar-toolbar">
             <div className="month-navigation" data-help-id="month-navigation">
-              <IconButton label="이전 달" onClick={() => navigateMonth(-1)}>
+              <IconButton label="이전 달" shortcut="Q" onClick={() => navigateMonth(-1)}>
                 <ChevronLeft size={18} />
               </IconButton>
               <button type="button" className="today-button" onClick={goToday}>오늘</button>
-              <IconButton label="다음 달" onClick={() => navigateMonth(1)}>
+              <IconButton label="다음 달" shortcut="E" onClick={() => navigateMonth(1)}>
                 <ChevronRight size={18} />
               </IconButton>
               <div className="month-jump" role="group" aria-label="연월 바로 선택">
@@ -4993,12 +5159,12 @@ function MainView(props: SharedViewProps) {
                   title={holiday?.name}
                   onPointerDown={(event) => beginRange(event, day.key)}
                   onPointerEnter={(event) => extendRange(event, day.key)}
-                  onClick={() => {
+                  onClick={(event) => {
                     if (rangeMovedRef.current) {
                       rangeMovedRef.current = false
                       return
                     }
-                    chooseDate(day.key)
+                    chooseDate(day.key, event.shiftKey ? selectionAnchor : day.key)
                   }}
                   onDoubleClick={() => openCreate(day.key)}
                   onDragOver={(event) => {
@@ -5049,7 +5215,8 @@ function MainView(props: SharedViewProps) {
                       aria-haspopup="dialog"
                       aria-expanded={expandedDate === day.key}
                       aria-controls={expandedDate === day.key ? 'day-tasks-dialog' : undefined}
-                      title={`전체 일정 ${taskCount.total}개 보기`}
+                      aria-keyshortcuts={selected ? 'V' : undefined}
+                      title={`전체 일정 ${taskCount.total}개 보기${selected ? ' (V)' : ''}`}
                       onClick={(event) => {
                         event.stopPropagation()
                         cancelCalendarWeekMotion()
@@ -5132,7 +5299,7 @@ function MainView(props: SharedViewProps) {
             selectedDate={selectedDate}
             notes={selectedDailyNotes}
             composerOpen={noteComposerOpen}
-            createRequest={0}
+            createRequest={noteCreateRequest}
             onComposerOpenChange={setNoteComposerOpen}
             onCreate={onDailyNoteCreate}
             onUpdate={onDailyNoteUpdate}
@@ -5218,6 +5385,7 @@ function MainView(props: SharedViewProps) {
       />
       <TaskModal
         open={modalOpen}
+        onTagReorder={props.onTagReorder}
         initialStartDate={selectedRange.startDate}
         initialEndDate={selectedRange.endDate}
         task={editingTask}
@@ -5511,6 +5679,7 @@ function WidgetView(props: SharedViewProps) {
       </div>
       <TaskModal
         open={modalOpen}
+        onTagReorder={props.onTagReorder}
         initialStartDate={selectedDate}
         initialEndDate={selectedDate}
         task={editingTask}
@@ -5879,6 +6048,15 @@ export default function App({ mode }: { mode: AppMode }) {
     return saved
   }, [commit, showToast, storeRef])
 
+  const handleTagReorder = useCallback((orderedIds: string[]) => {
+    const currentIds = sortedPositioned(storeRef.current.taskTags).map((tag) => tag.id)
+    if (currentIds.every((id, index) => id === orderedIds[index])) return true
+    return commit((current) => ({
+      ...current,
+      taskTags: reorderPositioned(current.taskTags, orderedIds),
+    }))
+  }, [commit, storeRef])
+
   const handleTagDelete = useCallback((id: string) => {
     const tag = storeRef.current.taskTags.find((item) => item.id === id)
     if (!tag || tag.builtIn) return
@@ -6021,6 +6199,7 @@ export default function App({ mode }: { mode: AppMode }) {
     onDailyNoteReorder: handleDailyNoteReorder,
     onSettingsChange: handleSettingsChange,
     onTagCreate: handleTagCreate,
+    onTagReorder: handleTagReorder,
     onTagUpdate: handleTagUpdate,
     onTagDelete: handleTagDelete,
     onTemplateSave: handleTemplateSave,

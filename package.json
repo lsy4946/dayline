@@ -16,6 +16,7 @@
     "qa:capture": "npm run build && electron scripts/capture-electron.cjs",
     "qa:database": "electron scripts/check-electron-database.cjs && electron scripts/qa-electron-database-ipc.cjs",
     "qa:recurring": "npm run build && electron scripts/qa-recurring-occurrences.cjs",
+    "qa:shortcuts": "npm run build && electron scripts/qa-calendar-shortcuts.cjs",
     "qa:update": "npm run build && electron scripts/qa-updater-renderer.cjs",
     "qa:update:local:build": "node scripts/build-local-update-qa.cjs",
     "qa:update:local:start": "node scripts/start-local-update-qa.cjs",

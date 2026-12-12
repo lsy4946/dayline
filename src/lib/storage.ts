@@ -404,6 +404,11 @@ function storeMutations(previousStore: DaylineStore, nextStore: DaylineStore): S
     else {
       const changes: DailyNotePatch = {}
       for (const field of MUTABLE_DAILY_NOTE_FIELDS) {
+        // Normalization recreates this map even for a tag-only save. Don't send
+        // stale note positions back over a reorder from the other window.
+        if (field === 'viewPositions'
+          && Object.keys(previous.viewPositions).length === Object.keys(note.viewPositions).length
+          && Object.entries(note.viewPositions).every(([date, position]) => previous.viewPositions[date] === position)) continue
         if (!Object.is(previous[field], note[field])) Object.assign(changes, { [field]: note[field] })
       }
       if (Object.keys(changes).length > 0) mutations.push({ type: 'daily-note:patch', id: note.id, changes })
