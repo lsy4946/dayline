@@ -1635,6 +1635,7 @@ function TaskModal({
   const [parentStateTouched, setParentStateTouched] = useState(false)
   const [subTasks, setSubTasks] = useState<SubTask[]>([])
   const [newSubTaskTitle, setNewSubTaskTitle] = useState('')
+  const subTaskListRef = useRef<HTMLDivElement>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [confirmUnsaved, setConfirmUnsaved] = useState(false)
   const tagOrder = useTagOrder(tags, onTagReorder)
@@ -1874,6 +1875,10 @@ function TaskModal({
     setParentStateTouched(false)
     setCompleted(false)
     setNewSubTaskTitle('')
+    window.requestAnimationFrame(() => {
+      const list = subTaskListRef.current
+      if (list) list.scrollTop = list.scrollHeight
+    })
   }
 
   const toggleDraftSubTask = (id: string) => {
@@ -1929,7 +1934,7 @@ function TaskModal({
 
         <form data-qa="task-form" onSubmit={submit}>
           <div className="task-form-body">
-            <div className="task-form-column">
+            <div className="task-form-column task-form-details">
               <label className="field-group task-title-field">
                 <span className="field-label">할 일</span>
                 <input
@@ -1942,167 +1947,6 @@ function TaskModal({
                   required
                 />
               </label>
-
-              <section className="date-range-card" data-qa="date-range-fields" aria-labelledby="date-range-title">
-                <div className="date-range-heading">
-                  <span className="field-label" id="date-range-title">
-                    <CalendarRange size={15} /> 일정 기간 <span className="required-pill">필수</span>
-                  </span>
-                  <small>{inclusiveDateKeys(startDate, dueDate).length}일</small>
-                </div>
-                <div className="date-range-inputs">
-                  <label>
-                    <span>시작일</span>
-                    <input
-                      type="date"
-                      value={startDate}
-                      onInput={(event) => {
-                        const next = event.currentTarget.value
-                        setStartDate(next)
-                        if (dueDate < next) setDueDate(next)
-                      }}
-                      aria-label="시작 날짜"
-                      required
-                    />
-                  </label>
-                  <span aria-hidden="true">→</span>
-                  <label>
-                    <span>마감일</span>
-                    <input
-                      type="date"
-                      value={dueDate}
-                      min={startDate}
-                      onInput={(event) => setDueDate(event.currentTarget.value < startDate ? startDate : event.currentTarget.value)}
-                      aria-label="마감 날짜"
-                      required
-                    />
-                  </label>
-                </div>
-                <div className="quick-date-row">
-                  {quickDates.map((quick) => (
-                    <button
-                      type="button"
-                      key={quick.label}
-                      className={startDate === quick.value && dueDate === quick.value ? 'is-selected' : ''}
-                      onClick={() => {
-                        setStartDate(quick.value)
-                        setDueDate(quick.value)
-                      }}
-                    >
-                      {quick.label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              <div className={`optional-time modal-time-card ${timeEnabled ? 'is-open' : ''}`}>
-                <button
-                  type="button"
-                  className="time-toggle"
-                  role="switch"
-                  aria-checked={timeEnabled}
-                  onClick={() => {
-                    setTimeEnabled((current) => !current)
-                    if (timeEnabled) setDueTime('09:00')
-                  }}
-                >
-                  <span className="switch-track"><span /></span>
-                  <span><strong>마감 시간도 지정</strong></span>
-                  <Clock3 size={17} />
-                </button>
-                {timeEnabled && (
-                  <label className="time-input-wrap">
-                    <input type="time" value={dueTime} onInput={(event) => setDueTime(event.currentTarget.value)} aria-label="마감 시간" />
-                  </label>
-                )}
-              </div>
-
-              <fieldset className="schedule-picker" data-qa="task-schedule-picker">
-                <legend><Repeat2 size={14} aria-hidden="true" /> 일정 방식</legend>
-                <div className="schedule-picker-options" role="radiogroup" aria-label="일정 방식">
-                  {TASK_SCHEDULE_OPTIONS.map((option) => (
-                    <button
-                      type="button"
-                      key={option.value}
-                      data-schedule-type={option.value}
-                      className={scheduleType === option.value ? 'is-selected' : ''}
-                      onClick={() => {
-                        setScheduleType(option.value)
-                        if (option.value !== 'monthly-first' && option.value !== 'monthly-last') {
-                          setBusinessDay(false)
-                        }
-                      }}
-                      aria-pressed={scheduleType === option.value}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-                {(scheduleType === 'monthly-first' || scheduleType === 'monthly-last') && (
-                  <button
-                    type="button"
-                    className="business-day-toggle"
-                    role="switch"
-                    aria-checked={businessDay}
-                    onClick={() => setBusinessDay((current) => !current)}
-                  >
-                    <span className="switch-track"><span /></span>
-                    <span>
-                      <strong>영업일 기준</strong>
-                      <small>토·일요일과 공휴일을 제외해 계산해요.</small>
-                    </span>
-                  </button>
-                )}
-              </fieldset>
-
-              {task && (
-                <section className="task-state-card" aria-label="일정 상태 관리">
-                  <div className="task-state-heading">
-                    <div><span>일정 상태</span><small>{task.occurrenceStart ? `${taskRangeLabel(task)} 회차에만 적용돼요. 다른 달의 일정은 유지됩니다.` : '변경 저장을 눌러야 반영돼요.'}</small></div>
-                    <strong className={completed ? 'is-inactive' : 'is-active'}>{completed ? '비활성' : '활성'}</strong>
-                  </div>
-                  <div className="task-state-controls" role="group" aria-label="활성 상태 선택">
-                    <button type="button" className={!completed ? 'is-selected' : ''} aria-pressed={!completed} onClick={() => setParentState(false)}>
-                      <RotateCcw size={14} /> 활성
-                    </button>
-                    <button type="button" className={completed ? 'is-selected' : ''} aria-pressed={completed} onClick={() => setParentState(true)}>
-                      <Check size={14} /> 비활성
-                    </button>
-                    <button type="button" className="task-remove-button" ref={deleteTriggerRef} onClick={() => setConfirmDelete(true)}>
-                      <Trash2 size={14} /> 제거
-                    </button>
-                  </div>
-                </section>
-              )}
-            </div>
-            <div className="task-form-column">
-              <fieldset className="tag-picker" data-qa="task-tag-picker">
-                <legend>일정 태그</legend>
-                <div className="tag-picker-options" role="group" aria-label="일정 태그">
-                  <button type="button" className={tagId === null ? 'is-selected' : ''} onClick={() => setTagId(null)} aria-pressed={tagId === null}>
-                    <span className="tag-swatch is-neutral" /> 없음
-                  </button>
-                  {tagOrder.ordered.map((tag) => (
-                    <button
-                      type="button"
-                      key={tag.id}
-                      data-tag-id={tag.id}
-                      {...tagOrder.dropTarget(tag.id)}
-                      {...tagOrder.handle(tag.id)}
-                      title={`${tag.name} · 드래그 또는 Alt+←/→로 순서 이동`}
-                      className={tagId === tag.id ? 'is-selected' : ''}
-                      onClick={() => {
-                        setTagId(tag.id)
-                        if (tag.legacyColor) setColor(tag.legacyColor)
-                      }}
-                      aria-pressed={tagId === tag.id}
-                    >
-                      <span className="tag-swatch" style={{ background: tag.color }} /> <span className="tag-name">{tag.name}</span>
-                    </button>
-                  ))}
-                </div>
-                <small className="tag-order-hint"><GripVertical size={13} /> 드래그 또는 Alt + ←/→로 순서 변경 · 즉시 저장</small>
-              </fieldset>
 
               <section className="subtask-editor" aria-labelledby="subtask-editor-title">
                 <div className="subtask-editor-heading">
@@ -2118,7 +1962,7 @@ function TaskModal({
                 </div>
 
                 {subTasks.length > 0 && (
-                  <div className="subtask-edit-list">
+                  <div className="subtask-edit-list" ref={subTaskListRef}>
                     {subTasks.map((subTask) => (
                       <div
                         className={`subtask-edit-row ${subTask.completed ? 'is-completed' : ''}`}
@@ -2196,6 +2040,166 @@ function TaskModal({
                 />
               </label>
             </div>
+            <div className="task-form-column task-form-dates">
+              <section className="date-range-card" data-qa="date-range-fields" aria-labelledby="date-range-title">
+                <div className="date-range-heading">
+                  <span className="field-label" id="date-range-title">
+                    <CalendarRange size={15} /> 일정 기간 <span className="required-pill">필수</span>
+                  </span>
+                  <small>{inclusiveDateKeys(startDate, dueDate).length}일</small>
+                </div>
+                <div className="date-range-inputs">
+                  <label>
+                    <span>시작일</span>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onInput={(event) => {
+                        const next = event.currentTarget.value
+                        setStartDate(next)
+                        if (dueDate < next) setDueDate(next)
+                      }}
+                      aria-label="시작 날짜"
+                      required
+                    />
+                  </label>
+                  <span aria-hidden="true">→</span>
+                  <label>
+                    <span>마감일</span>
+                    <input
+                      type="date"
+                      value={dueDate}
+                      min={startDate}
+                      onInput={(event) => setDueDate(event.currentTarget.value < startDate ? startDate : event.currentTarget.value)}
+                      aria-label="마감 날짜"
+                      required
+                    />
+                  </label>
+                </div>
+                <div className="quick-date-row">
+                  {quickDates.map((quick) => (
+                    <button
+                      type="button"
+                      key={quick.label}
+                      className={startDate === quick.value && dueDate === quick.value ? 'is-selected' : ''}
+                      onClick={() => {
+                        setStartDate(quick.value)
+                        setDueDate(quick.value)
+                      }}
+                    >
+                      {quick.label}
+                    </button>
+                  ))}
+                </div>
+                <div className={`optional-time modal-time-card ${timeEnabled ? 'is-open' : ''}`}>
+                  <button
+                    type="button"
+                    className="time-toggle"
+                    role="switch"
+                    aria-checked={timeEnabled}
+                    onClick={() => {
+                      setTimeEnabled((current) => !current)
+                      if (timeEnabled) setDueTime('09:00')
+                    }}
+                  >
+                    <span className="switch-track"><span /></span>
+                    <span><strong>마감 시간도 지정</strong></span>
+                    <Clock3 size={17} />
+                  </button>
+                  {timeEnabled && (
+                    <label className="time-input-wrap">
+                      <input type="time" value={dueTime} onInput={(event) => setDueTime(event.currentTarget.value)} aria-label="마감 시간" />
+                    </label>
+                  )}
+                </div>
+              </section>
+
+              <fieldset className="tag-picker" data-qa="task-tag-picker">
+                <legend>일정 태그</legend>
+                <div className="tag-picker-options" role="group" aria-label="일정 태그">
+                  <button type="button" className={tagId === null ? 'is-selected' : ''} onClick={() => setTagId(null)} aria-pressed={tagId === null}>
+                    <span className="tag-swatch is-neutral" /> 없음
+                  </button>
+                  {tagOrder.ordered.map((tag) => (
+                    <button
+                      type="button"
+                      key={tag.id}
+                      data-tag-id={tag.id}
+                      {...tagOrder.dropTarget(tag.id)}
+                      {...tagOrder.handle(tag.id)}
+                      title={`${tag.name} · 드래그 또는 Alt+←/→로 순서 이동`}
+                      className={tagId === tag.id ? 'is-selected' : ''}
+                      onClick={() => {
+                        setTagId(tag.id)
+                        if (tag.legacyColor) setColor(tag.legacyColor)
+                      }}
+                      aria-pressed={tagId === tag.id}
+                    >
+                      <span className="tag-swatch" style={{ background: tag.color }} /> <span className="tag-name">{tag.name}</span>
+                    </button>
+                  ))}
+                </div>
+                <small className="tag-order-hint"><GripVertical size={13} /> 드래그 또는 Alt + ←/→로 순서 변경 · 즉시 저장</small>
+              </fieldset>
+
+              {task && (
+                <section className="task-state-card" aria-label="일정 상태 관리">
+                  <div className="task-state-heading">
+                    <div><span>일정 상태</span><small>{task.occurrenceStart ? `${taskRangeLabel(task)} 회차에만 적용돼요. 다른 달의 일정은 유지됩니다.` : '변경 저장을 눌러야 반영돼요.'}</small></div>
+                    <strong className={completed ? 'is-inactive' : 'is-active'}>{completed ? '비활성' : '활성'}</strong>
+                  </div>
+                  <div className="task-state-controls" role="group" aria-label="활성 상태 선택">
+                    <button type="button" className={!completed ? 'is-selected' : ''} aria-pressed={!completed} onClick={() => setParentState(false)}>
+                      <RotateCcw size={14} /> 활성
+                    </button>
+                    <button type="button" className={completed ? 'is-selected' : ''} aria-pressed={completed} onClick={() => setParentState(true)}>
+                      <Check size={14} /> 비활성
+                    </button>
+                    <button type="button" className="task-remove-button" ref={deleteTriggerRef} onClick={() => setConfirmDelete(true)}>
+                      <Trash2 size={14} /> 제거
+                    </button>
+                  </div>
+                </section>
+              )}
+            </div>
+
+            <fieldset className="schedule-picker" data-qa="task-schedule-picker">
+              <legend><Repeat2 size={14} aria-hidden="true" /> 일정 방식</legend>
+              <div className="schedule-picker-options" role="radiogroup" aria-label="일정 방식">
+                {TASK_SCHEDULE_OPTIONS.map((option) => (
+                  <button
+                    type="button"
+                    key={option.value}
+                    data-schedule-type={option.value}
+                    className={scheduleType === option.value ? 'is-selected' : ''}
+                    onClick={() => {
+                      setScheduleType(option.value)
+                      if (option.value !== 'monthly-first' && option.value !== 'monthly-last') {
+                        setBusinessDay(false)
+                      }
+                    }}
+                    aria-pressed={scheduleType === option.value}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              {(scheduleType === 'monthly-first' || scheduleType === 'monthly-last') && (
+                <button
+                  type="button"
+                  className="business-day-toggle"
+                  role="switch"
+                  aria-checked={businessDay}
+                  onClick={() => setBusinessDay((current) => !current)}
+                >
+                  <span className="switch-track"><span /></span>
+                  <span>
+                    <strong>영업일 기준</strong>
+                    <small>토·일요일과 공휴일을 제외해 계산해요.</small>
+                  </span>
+                </button>
+              )}
+            </fieldset>
           </div>
 
           <footer className="modal-footer">

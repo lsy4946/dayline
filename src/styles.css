@@ -4332,7 +4332,7 @@ input[type="color"]:focus-visible {
 .task-form-body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
+  gap: 14px 20px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -4365,11 +4365,17 @@ input[type="color"]:focus-visible {
 .task-editor .date-range-inputs input { height: 36px; }
 .task-editor .date-range-inputs > span { padding-bottom: 8px; }
 .task-editor .modal-time-card {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 10px;
+  margin: 0;
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px solid #dce5de;
+  border-radius: 0;
+  background: transparent;
 }
 .task-editor .time-toggle { flex: 1; min-height: 34px; padding: 2px; white-space: nowrap; }
 .task-editor .time-toggle strong { font-size: var(--font-11, 11px); }
@@ -4377,7 +4383,21 @@ input[type="color"]:focus-visible {
 .task-editor .time-input-wrap input { width: auto; min-width: 116px; }
 .task-editor .schedule-picker,
 .task-editor .tag-picker { padding: 10px 12px 12px; }
-.task-editor .schedule-picker-options button { font-size: var(--font-10, 10px); word-break: keep-all; }
+.task-editor .schedule-picker {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  min-width: 0;
+}
+.task-editor .schedule-picker-options { flex: 1; }
+.task-editor .schedule-picker-options button { font-size: var(--font-11, 11px); word-break: keep-all; }
+.task-editor .business-day-toggle {
+  width: auto;
+  margin: 0;
+  min-height: 38px;
+  padding: 5px 10px;
+}
 .task-editor .tag-picker-options button {
   max-width: 100%;
   font-size: var(--font-10, 10px);
@@ -4399,7 +4419,14 @@ input[type="color"]:focus-visible {
 [data-tag-drop-target] { outline: 2px dashed var(--green); outline-offset: 1px; }
 .task-editor .subtask-editor { padding: 12px; }
 .task-editor .subtask-editor-heading small { color: var(--ink-soft); font-size: var(--font-10, 10px); }
-.task-editor .subtask-edit-list { max-height: 164px; overflow-y: auto; scrollbar-width: thin; }
+.task-editor .subtask-edit-list {
+  max-height: 164px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #a6b8ad transparent;
+}
+.task-editor .subtask-edit-row { flex: none; }
 .task-editor .subtask-edit-row input, .task-editor .subtask-add-row input { font-size: var(--font-11, 11px); }
 .task-editor .task-note-field { flex: 1; }
 .task-editor .task-note-field textarea { flex: 1 0 auto; padding: 9px 12px; }
@@ -4412,8 +4439,57 @@ input[type="color"]:focus-visible {
 .task-editor .modal-footer > span { color: var(--ink-soft); font-size: var(--font-11, 11px); }
 .task-editor .modal-footer button { white-space: nowrap; }
 
+/* The two columns share the available height. Only their lists grow and scroll. */
+@media (min-width: 821px) and (min-height: 600px) {
+  .task-form-body {
+    height: 530px;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
+    overflow: clip;
+  }
+  .task-editor[data-mode="edit"] .task-form-body { height: 600px; }
+  .task-form-column { min-height: 0; }
+  .task-form-column > * { flex: none; }
+  .task-editor .subtask-editor {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 1;
+    min-height: 0;
+  }
+  .task-editor .subtask-editor-heading, .task-editor .subtask-add-row { flex: none; }
+  .task-editor .subtask-edit-list { max-height: none; min-height: 0; }
+  .task-editor .task-note-field { flex: 1 0 90px; min-height: 0; }
+  .task-editor .task-note-field textarea { flex: 1; min-height: 0; resize: none; }
+  .task-editor .tag-picker {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .task-editor .tag-picker-options {
+    align-content: start;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    margin: -4px;
+    padding: 4px;
+  }
+  .task-editor .tag-order-hint { margin-top: auto; padding-top: 10px; }
+  .task-editor .task-state-card { padding: 9px 12px; }
+  .task-editor .task-state-heading { margin-bottom: 6px; }
+}
+
+@media (min-width: 821px) and (max-height: 760px) {
+  .task-editor .modal-header, .task-editor .modal-footer { padding-block: 10px; }
+  .task-editor .modal-header .eyebrow, .task-editor .subtask-editor-heading small { display: none; }
+  .task-form-body { padding-block: 12px; row-gap: 10px; }
+  .task-form-column { gap: 10px; }
+}
+
 @media (max-width: 820px) {
   .task-form-body { grid-template-columns: minmax(0, 1fr); gap: 13px; padding: 13px; }
+  .task-editor .schedule-picker { display: block; }
+  .task-editor .business-day-toggle { width: 100%; margin-top: 8px; }
   .task-editor .modal-header, .task-editor .modal-footer { padding: 10px 13px; }
 }
 @media (max-width: 475px) {

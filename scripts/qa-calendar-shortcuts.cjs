@@ -129,13 +129,65 @@ app.whenReady().then(async () => {
   assert.equal(await run("document.querySelector('.title-input').value"), '월간 계획 검토')
   await visible(chip('builtin-blue') + '.is-selected')
   await screenshot('calendar-shortcuts.png')
-  const layout = await run(`(() => {
+  const editorLayout = () => run(`(() => {
     const body = document.querySelector('.task-form-body')
-    const save = document.querySelector('.task-editor button[type="submit"]').getBoundingClientRect()
-    return { overflowY: body.scrollHeight - body.clientHeight, overflowX: body.scrollWidth - body.clientWidth,
-      footerVisible: save.bottom <= innerHeight && save.top >= body.getBoundingClientRect().bottom }
+    const rect = selector => document.querySelector('.task-editor ' + selector).getBoundingClientRect()
+    const title = rect('.task-title-field')
+    const children = rect('.subtask-editor')
+    const memo = rect('.task-note-field')
+    const dates = rect('.date-range-card')
+    const tags = rect('.tag-picker')
+    const picker = rect('.schedule-picker')
+    const save = rect('button[type="submit"]')
+    return {
+      columns: title.right < dates.left && title.bottom < children.top && children.bottom < memo.top
+        && dates.bottom < tags.top && rect('.time-toggle').bottom <= dates.bottom,
+      bottom: picker.top > Math.max(tags.bottom, memo.bottom) && picker.bottom < save.top
+        && picker.left <= title.left && picker.right >= dates.right && save.bottom <= innerHeight,
+      overflow: [body, ...body.querySelectorAll('.task-form-column'), body.closest('.task-editor')]
+        .some(el => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1),
+      height: body.clientHeight,
+    }
   })()`)
-  assert.deepEqual(layout, { overflowY: 0, overflowX: 0, footerVisible: true })
+  const { height, ...placement } = await editorLayout()
+  assert.deepEqual(placement, { columns: true, bottom: true, overflow: false })
+  const layout = { height, ...placement }
+  const input = '.task-editor .subtask-add-row input'
+  await run(`${query(input)}.focus()`)
+  for (let index = 1; index <= 24; index++) {
+    await setValue(input, `진행 상황 확인 ${index}`)
+    await key('Enter')
+  }
+  await visible('.subtask-edit-row:nth-child(24)')
+  await screenshot('calendar-subtasks.png')
+  assert.deepEqual(await editorLayout(), layout, 'Adding subtasks must not resize or scroll the editor')
+  const listState = await run(`(() => {
+    const list = document.querySelector('.subtask-edit-list')
+    const max = list.scrollHeight - list.clientHeight
+    const atEnd = Math.abs(list.scrollTop - max) <= 1
+    list.scrollTop = 0
+    return {
+      scrollable: max > 0 && list.clientHeight >= 37 && getComputedStyle(list).overflowY === 'auto',
+      atEnd, atStart: list.scrollTop === 0,
+      inputVisible: list.getBoundingClientRect().bottom <= document.querySelector('.subtask-add-row').getBoundingClientRect().top,
+    }
+  })()`)
+  assert.deepEqual(listState, { scrollable: true, atEnd: true, atStart: true, inputVisible: true })
+  const setScale = async (fontScale) => {
+    const next = await run(`window.dayline.applyStoreMutations([{ type: 'settings:patch', changes: { fontScale: ${fontScale} } }])`)
+    main.webContents.send('dayline:data-changed', next)
+    await wait(() => run(`parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--font-20')) === ${20 * fontScale}`), 'font scale')
+  }
+  await setScale(1.5)
+  await screenshot('calendar-subtasks-large.png')
+  const scaled = await editorLayout()
+  assert.deepEqual(scaled, { ...placement, height: scaled.height })
+  assert.ok(await run("document.querySelector('.subtask-edit-list').clientHeight >= 37"), 'At least one subtask stays visible at 150%')
+  assert.ok(await run("document.querySelector('.task-editor .tag-picker-options').clientHeight >= 30"), 'Tag choices stay accessible at 150%')
+  await setScale(original.settings.fontScale)
+  await click('.task-editor [data-schedule-type="normal"]')
+  await wait(() => run("!document.querySelector('.business-day-toggle')"), 'normal schedule')
+  assert.deepEqual(await editorLayout(), layout)
   await click('.task-editor .secondary-button')
   const saved = await store()
   assert.deepEqual(saved.tasks, original.tasks)
@@ -158,7 +210,7 @@ app.whenReady().then(async () => {
   await wait(() => run("document.activeElement.matches('.daily-note-composer textarea')"), 'quick note focus')
   await key('m')
   assert.equal(await run("document.querySelector('.side-rail').hidden"), false)
-  console.log('Calendar shortcuts, compact editor, tag order and SQLite persistence passed.')
+  console.log('Calendar shortcuts, editor layout, subtask scrolling, tag order and SQLite persistence passed.')
   clearTimeout(watchdog)
   app.quit()
 }).catch((error) => {
